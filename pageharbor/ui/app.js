@@ -2,7 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const key = '__CAPABILITY__';
-  const active = ['running','manual','stopping','preview'];
+  const active = ['running','rendering','manual','stopping','preview'];
   let timer;
   let ready = false;
   let version = 0;
@@ -58,7 +58,7 @@
     if (data.error) showError(data.error);
     if (initial) return;
     const headings = {
-      running:'正在归档', manual:'需要你操作', stopping:'正在停止', cancelled:'已停止',
+      running:'正在归档', rendering:'正在加载动态网页', manual:({login:'等待登录确认',verify:'需要人工验证',away:'等待回到目标页',timeout:'网页仍在加载'})[data.reason] || '等待网页就绪', stopping:'正在停止', cancelled:'已停止',
       restricted:'已按所选抓取规则停止', preview:data.total > 1 ? '逐页预览' : '确认后保存这一页',
       error:'暂时无法归档', partial:'已保存可用内容', done:'归档完成'
     };
@@ -99,14 +99,22 @@
       }[data.mode];
       $('clipHint').textContent = (mac ? '也可以在预览窗口右上角保存，或按 ⌘S。' : '') + '请勿在预览中登录。';
     }
-    const progress = Math.round(Math.min(99, Math.max(2, ((data.pages||0)+.35)/(data.total||1)*100)));
+    const progress = Math.round(Math.min(99, Math.max(2, ((data.pages||0)+(data.fraction??.18))/(data.total||1)*100)));
     $('progress').firstElementChild.style.width = progress + '%';
     $('progress').setAttribute('aria-valuenow', progress);
-    $('manual').hidden = state !== 'manual';
-    if (state === 'manual') {
-      $('manualText').textContent = '请打开 ' + data.domain
-        + '，手动完成验证或等待内容显示，再回到这里读取当前页面。不要输入账号或密码。';
+    $('manual').hidden = state !== 'manual' && state !== 'rendering';
+    if (!$('manual').hidden) {
+      const instructions = {
+        login: '请在网站自己的窗口确认登录。若完成后仍停在中转页，点“返回目标页”，会在同一窗口返回 ' + data.domain + '。',
+        verify: '请在网页上手动完成验证。无需再点继续，目标内容出现后会自动保存。',
+        away: '当前显示的是其他页面。请在确认登录后返回 ' + data.domain + '，程序不会保存登录页面。',
+        timeout: '可以等待页面继续加载，或选择重新载入。'
+      };
+      $('manualText').textContent = instructions[data.reason] ||
+        '正在等待 ' + data.domain + ' 的文字和图片稳定。完成后自动保存，无需点击。';
       $('openViewer').textContent = data.viewer ? '查看网页' : '打开网页';
+      $('resume').hidden = state === 'rendering' || data.reason === 'verify';
+      $('resume').textContent = data.reason === 'timeout' ? '重新载入' : '返回目标页';
       $('resume').disabled = !data.viewer;
     }
     $('output').hidden = !data.hasOutput;
@@ -115,6 +123,7 @@
     $('reset').textContent = data.hasOutput ? '新建归档' : '返回修改';
     $('stop').hidden = !running;
     $('stop').disabled = state === 'stopping';
+    $('imageIndex').hidden = !data.hasOutput || !data.images;
     $('folderButton').hidden = $('read').hidden = !data.hasOutput;
     $('notes').hidden = restricted || !data.notes?.length;
     if (data.notes?.length) {
@@ -195,7 +204,7 @@
     if(event.target===$('guide') && (event.clientX<rect.left || event.clientX>rect.right ||
        event.clientY<rect.top || event.clientY>rect.bottom)) $('guide').close();
   });
-  const actions = {choose:'choose',read:'read',folderButton:'folder',stop:'stop',reopen:'open_viewer',saveCurrent:'save_preview',openViewer:'open_viewer',resume:'resume',skip:'skip'};
+  const actions = {choose:'choose',read:'read',imageIndex:'imageIndex',folderButton:'folder',stop:'stop',reopen:'open_viewer',saveCurrent:'save_preview',openViewer:'open_viewer',resume:'resume',skip:'skip'};
   for (const [id,action] of Object.entries(actions)) $(id).onclick=()=>call(action);
   $('reset').onclick=async()=>{
     const clear = !$('read').hidden;
@@ -211,9 +220,9 @@
     }
   });
 const modeNotes = {
-    auto: ['保留正文和插图，图片较多时自动排成图库。', 'HTML、Markdown 和图片'],
+    auto: ['自动加载动态网页，保留正文、图片和可识别的商品链接。', 'HTML、Markdown 和图片'],
     text: ['保留正文、表格和链接，不下载图片。','HTML 和 Markdown'],
-    images: ['优先下载清晰大图，去重后生成可点击的图库。','图片和离线图库']
+    images: ['并发下载并去重，按编号生成图库和 CSV 索引。','图片和离线图库']
   };
   const mac = /mac/i.test(navigator.platform);
   $('shortcut').textContent = mac ? '⌘ ↵' : 'Ctrl ↵';

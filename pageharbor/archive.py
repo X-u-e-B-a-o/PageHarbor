@@ -18,6 +18,7 @@ from markdownify import MarkdownConverter
 from PIL import Image
 
 from .extract import Document, link_key
+from .image_index import card_grid, csv_text, full_index, index_body, related, rows_for
 from .network import Skip
 
 EXTENSIONS = {
@@ -74,6 +75,7 @@ class Entry:
     gallery: bool
     images: list[tuple[str, str]]
     aliases: list[str] = field(default_factory=list)
+    references: list[dict] = field(default_factory=list)
 
 
 class SafeMarkdown(MarkdownConverter):
@@ -147,13 +149,20 @@ class Archive:
 
     def add(self, doc: Document, requested: str):
         files: dict[str, str] = {}
+        references = []
         for picture in doc.pictures:
             src = picture.node.get("src")
             if src:
                 files.setdefault(src, picture.caption)
+                references.append({**picture.info, "file": src, "caption": picture.caption})
             else:
                 picture.node.decompose()
-        gallery = self.mode == "images" or (len(files) >= 3 and len(doc.text) < 160 * len(files))
+        gallery = (
+            self.mode == "images"
+            or (len(files) >= 3 and len(doc.text) < 160 * len(files))
+            or any(r.get("link_kind") == "product" for r in references)
+            and len(doc.text) < 300 * len(files)
+        )
         if gallery:
             for tag in doc.body.find_all("img"):
                 tag.decompose()
@@ -166,7 +175,7 @@ class Archive:
             first.decompose()
         body = "" if self.mode == "images" else doc.body.decode_contents()
         self.entries.append(
-            Entry(doc.title, doc.url, body, gallery, list(files.items()), [requested])
+            Entry(doc.title, doc.url, body, gallery, list(files.items()), [requested], references)
         )
 
     def _page(self, entry: Entry, n: int, refs: dict[str, int]) -> tuple[str, str]:
@@ -176,15 +185,13 @@ class Archive:
             if target:
                 link["href"] = f"#page-{target}"
         body = str(soup)
+        rows = rows_for(entry, n)
         if entry.gallery:
-            grid = []
-            for i, (file, caption) in enumerate(entry.images, 1):
-                alt = escape(caption or f"图片 {i:02d}")
-                grid.append(
-                    f'<figure><a href="{file}"><img loading="lazy" src="{file}" alt="{alt}"></a>'
-                    f"<figcaption>{alt}</figcaption></figure>"
-                )
-            body = '<div class="grid">' + "".join(grid) + "</div>" + body
+            body = card_grid(rows, n) + (
+                f'<details class="original"><summary>阅读原页文字和链接</summary>{body}</details>'
+                if body
+                else ""
+            )
         heading = escape(entry.title)
         page = (
             f'<article class="page" id="page-{n}"><header><span>{n:02d} &nbsp;/&nbsp; '
@@ -194,8 +201,20 @@ class Archive:
             f'<div class="body">{body}</div></article>'
         )
         md = f"\n## {n:02d} · {md_text(entry.title)}\n\n[来源](<{entry.url}>)\n\n"
-        if entry.gallery:
-            md += "\n\n".join(f"![{md_text(alt)}]({file})" for file, alt in entry.images) + "\n\n"
+        if rows:
+            if not entry.gallery:
+                md += "[图片索引](images.html)\n\n"
+            for row in rows:
+                if not entry.gallery and not row["target_url"] and not row["seller_url"]:
+                    continue
+                title = md_text(row["title"] or row["caption"])
+                name = f"图片 {row['number']:02d}"
+                if entry.gallery:
+                    md += f"![{title or name}]({row['file']})\n\n"
+                actions = [f"[{name}](images.html#image-{row['number']:04d})"]
+                actions.extend(md_text(row[k]) for k in ("title", "price", "seller") if row[k])
+                actions.extend(f"[{label}](<{target}>)" for label, target in related(row))
+                md += " · ".join(actions) + "\n\n"
         for link in soup.find_all("a", href=True):
             if link["href"].startswith("#page-"):
                 link["href"] = self.entries[int(link["href"][6:]) - 1].url
@@ -247,18 +266,37 @@ class Archive:
                     "gallery": entry.gallery,
                 }
             )
-        html = f"""<!doctype html>
+        rows = full_index(self.entries, list(self.assets.values()))
+        tools = (
+            (
+                '<div class="tools"><a href="images.html">图片索引 →</a>'
+                '<a href="images.csv" download>下载 CSV 表格 ↓</a></div>'
+            )
+            if rows
+            else ""
+        )
+
+        def document(title, content):
+            return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>{site} · 离线文档</title>
+<meta name="referrer" content="no-referrer"><title>{site} · {title}</title>
 <style>{STYLE.read_text(encoding="utf-8")}</style></head>
-<body><main id="top"><div class="brand">PageHarbor <b>／</b> 离线文档</div>
-<h1>{site}</h1><p class="summary">{summary}</p>
-<nav>{"".join(toc)}</nav>{"".join(articles)}
+<body><main id="top">{content}
 <footer>PageHarbor &nbsp; · &nbsp; 本地归档 &nbsp; <a href="#top">返回顶部 ↑</a></footer>
 </main></body></html>"""
-        atomic(self.folder / "index.html", html)
+
+        if rows:
+            atomic(self.folder / "images.csv", csv_text(rows))
+            atomic(self.folder / "images.html", document("图片索引", index_body(rows, site)))
+            md.insert(1, "[按编号查看图片](images.html) · [图片明细 CSV](images.csv)\n")
+        content = (
+            f'<div class="brand">PageHarbor <b>／</b> 离线文档</div>'
+            f'<h1>{site}</h1><p class="summary">{summary}</p>{tools}'
+            f"<nav>{''.join(toc)}</nav>{''.join(articles)}"
+        )
+        atomic(self.folder / "index.html", document("离线文档", content))
         atomic(self.folder / "archive.md", "\n".join(md))
         metadata = {
             "source": self.start,
@@ -267,6 +305,7 @@ class Archive:
             "result": message,
             "pages": pages,
             "images": list(self.assets.values()),
+            "image_index": rows,
             "notes": self.notes,
         }
         atomic(

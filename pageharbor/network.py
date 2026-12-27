@@ -8,9 +8,10 @@ import re
 import socket
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from threading import Event
+from threading import BoundedSemaphore, Event, Lock
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import certifi
@@ -26,11 +27,25 @@ MAX_PAGE = 5 * MIB
 MAX_IMAGE = 20 * MIB
 MAX_TRANSFER = 512 * MIB
 MAX_REDIRECTS = 5
+PER_HOST = 4
+IMAGE_SPACING = 0.055
 MEDIA = re.compile(
     r"\.(?:m3u8?|mp[234]|mov|m4[av]|mpe?g|webm|avi|mkv|flv|wm[av]|aac|ogg|ogv|wav|flac|ts|m4s|mpd|3gp)$",
     re.I,
 )
 REDIRECTS = {301, 302, 303, 307, 308}
+
+
+AUTH_HOST = re.compile(r"(?:^|\.)(?:passport|oauth2?|signin|login|sso|qrlogin)(?:\.|$)", re.I)
+AUTH_PATH = re.compile(
+    r"(?:^|/)(?:passport|oauth2?|sign-?in|login|account-login|member-login|sso|qrlogin)(?:[./_-]|$)",
+    re.I,
+)
+
+
+def is_auth_url(address: str) -> bool:
+    parts = urlsplit(address)
+    return bool(AUTH_HOST.search(parts.hostname or "") or AUTH_PATH.search(unquote(parts.path)))
 
 
 class Skip(Exception):
@@ -148,10 +163,26 @@ class Reply:
     status: int
     headers: dict[str, str]
     data: bytes
+    needs_login: bool = False
 
     @property
     def mime(self) -> str:
         return self.headers.get("content-type", "").split(";")[0].lower().strip()
+
+
+@contextmanager
+def response_stream(pool, *args, **kwargs):
+    """Return a pool slot even if we reject a redirect, error or large body early."""
+    response = pool.urlopen(*args, pool_timeout=6, **kwargs)
+    try:
+        yield response
+    finally:
+        # A partially read stream is not reusable. Closing first drops that socket;
+        # release_conn then makes the slot available. A drained body is already free.
+        try:
+            response.close()
+        finally:
+            response.release_conn()
 
 
 class Client:
@@ -171,30 +202,90 @@ class Client:
         self.last: dict[str, float] = {}
         self.received = 0
         self.requests = 0
+        self._lock = Lock()
+        self._gates = {}
+        self._slots = {}
+        self._policy_locks = {}
+        self._pools = {}
+        self._addresses = {}
+        self._cooldown = {}
+
+    def close(self):
+        with self._lock:
+            pools, self._pools = self._pools, {}
+        for pool in pools.values():
+            pool.close()
+
+    def _pool(self, host, ip, port, tls):
+        # Reuse only connections pinned to a public IP and this exact origin.
+        key = (host, ip, port)
+        with self._lock:
+            if key not in self._pools:
+                if tls:
+                    pool = urllib3.HTTPSConnectionPool(
+                        ip,
+                        port,
+                        maxsize=PER_HOST,
+                        block=True,
+                        server_hostname=host,
+                        assert_hostname=host,
+                        cert_reqs="CERT_REQUIRED",
+                        ca_certs=certifi.where(),
+                    )
+                else:
+                    pool = urllib3.HTTPConnectionPool(ip, port, maxsize=PER_HOST, block=True)
+                self._pools[key] = pool
+            return self._pools[key]
 
     def checkpoint(self) -> None:
         if self.stop.is_set():
             raise Cancelled("已停止，保留已保存的内容。")
 
-    def _pace(self, url: str) -> None:
-        self.checkpoint()
-        host = urlsplit(url).netloc
-        interval = self.delays.get(origin(url), 1.0)
-        remaining = self.last.get(host, -1000.0) + interval - time.monotonic()
-        if remaining > 0 and self.stop.wait(remaining):
-            self.checkpoint()
-        if self.requests >= 1200 or self.received >= MAX_TRANSFER:
-            raise Halt("已达到单次任务的下载上限。")
-        self.last[host] = time.monotonic()
-        self.requests += 1
+    def _pace(self, url: str, kind: str) -> None:
+        host, root = urlsplit(url).netloc, origin(url)
+        with self._lock:
+            gate = self._gates.setdefault(host, Lock())
+        with gate:
+            while True:
+                self.checkpoint()
+                with self._lock:
+                    if root in self.limited:
+                        raise Skip(self.limited[root])
+                    interval = max(
+                        IMAGE_SPACING if kind == "image" else 1.0, self.delays.get(root, 0)
+                    )
+                    next_start = max(
+                        self.last.get(host, -1000.0) + interval, self._cooldown.get(host, 0)
+                    )
+                    remaining = next_start - time.monotonic()
+                    if remaining <= 0:
+                        if self.requests >= 1200 or self.received >= MAX_TRANSFER:
+                            raise Halt("已达到单次任务的下载上限。")
+                        self.last[host] = time.monotonic()
+                        self.requests += 1
+                        return
+                self.stop.wait(remaining)
 
     def _get(self, url: str, kind: str) -> Reply:
+        host = urlsplit(url).netloc
+        with self._lock:
+            slots = self._slots.setdefault(host, BoundedSemaphore(PER_HOST))
+        with slots:
+            self.checkpoint()
+            return self._read(url, kind)
+
+    def _read(self, url: str, kind: str) -> Reply:
         p = urlsplit(url)
         tls = p.scheme == "https"
         port = 443 if tls else 80
         host = p.hostname or ""
-        ips = resolve(host, port)
-        self._pace(url)
+        with self._lock:
+            ips = self._addresses.get((host, port))
+        if ips is None:
+            addresses = resolve(host, port)
+            with self._lock:
+                ips = self._addresses.setdefault((host, port), addresses)
+        self._pace(url, kind)
         headers = {
             "Host": p.netloc,
             "User-Agent": AGENT,
@@ -209,76 +300,64 @@ class Client:
         target = p.path + ("?" + p.query if p.query else "")
         # Connect to the checked address itself, retaining SNI and certificate checks.
         for ip in ips[:2]:
-            pool = (
-                urllib3.HTTPSConnectionPool(
-                    ip,
-                    port,
-                    server_hostname=host,
-                    assert_hostname=host,
-                    cert_reqs="CERT_REQUIRED",
-                    ca_certs=certifi.where(),
-                )
-                if tls
-                else urllib3.HTTPConnectionPool(ip, port)
-            )
+            pool = self._pool(host, ip, port, tls)
             try:
-                with pool:
-                    with pool.urlopen(
-                        "GET",
-                        target,
-                        headers=headers,
-                        preload_content=False,
-                        redirect=False,
-                        retries=False,
-                        timeout=urllib3.Timeout(connect=6, read=12),
-                    ) as r:
-                        reply = Reply(
-                            url, r.status, {k.lower(): v for k, v in r.headers.items()}, b""
+                with response_stream(
+                    pool,
+                    "GET",
+                    target,
+                    headers=headers,
+                    preload_content=False,
+                    redirect=False,
+                    retries=False,
+                    timeout=urllib3.Timeout(connect=6, read=12),
+                ) as r:
+                    reply = Reply(url, r.status, {k.lower(): v for k, v in r.headers.items()}, b"")
+                    if (
+                        r.status in REDIRECTS
+                        or r.status == 429
+                        or (r.status >= 400 and (kind != "page" or r.status not in (403, 503)))
+                    ):
+                        return reply
+                    if reply.mime.startswith(("audio/", "video/")):
+                        raise Skip("不下载音频或视频。")
+                    limit = {"page": MAX_PAGE, "image": MAX_IMAGE, "robots": MIB}[kind]
+                    if kind == "page" and reply.mime.startswith("image/"):
+                        limit = MAX_IMAGE
+                    if (
+                        kind == "page"
+                        and reply.mime
+                        not in ("text/html", "application/xhtml+xml", "text/plain", "")
+                        and not reply.mime.startswith("image/")
+                    ):
+                        raise Skip("此地址没有返回可归档的网页或图片。")
+                    if (
+                        kind == "image"
+                        and reply.mime
+                        and not (
+                            reply.mime.startswith("image/")
+                            or reply.mime == "application/octet-stream"
                         )
-                        if (
-                            r.status in REDIRECTS
-                            or r.status == 429
-                            or (r.status >= 400 and (kind != "page" or r.status not in (403, 503)))
-                        ):
-                            return reply
-                        if reply.mime.startswith(("audio/", "video/")):
-                            raise Skip("不下载音频或视频。")
-                        limit = {"page": MAX_PAGE, "image": MAX_IMAGE, "robots": MIB}[kind]
-                        if kind == "page" and reply.mime.startswith("image/"):
-                            limit = MAX_IMAGE
-                        if (
-                            kind == "page"
-                            and reply.mime
-                            not in ("text/html", "application/xhtml+xml", "text/plain", "")
-                            and not reply.mime.startswith("image/")
-                        ):
-                            raise Skip("此地址没有返回可归档的网页或图片。")
-                        if (
-                            kind == "image"
-                            and reply.mime
-                            and not (
-                                reply.mime.startswith("image/")
-                                or reply.mime == "application/octet-stream"
-                            )
-                        ):
-                            raise Skip("图片地址未返回图片。")
-                        length = reply.headers.get("content-length", "")
-                        if length.isdigit() and (len(length) > 12 or int(length) > limit):
-                            raise Skip(f"文件超过 {limit // MIB} MB，已跳过。")
-                        body = bytearray()
-                        started = time.monotonic()
-                        for block in r.stream(64 * 1024, decode_content=True):
-                            self.checkpoint()
+                    ):
+                        raise Skip("图片地址未返回图片。")
+                    length = reply.headers.get("content-length", "")
+                    if length.isdigit() and (len(length) > 12 or int(length) > limit):
+                        raise Skip(f"文件超过 {limit // MIB} MB，已跳过。")
+                    body = bytearray()
+                    started = time.monotonic()
+                    for block in r.stream(64 * 1024, decode_content=True):
+                        self.checkpoint()
+                        with self._lock:
                             self.received += len(block)
                             if self.received > MAX_TRANSFER:
                                 raise Halt("单次任务已达到 512 MB 上限。")
-                            if len(body) + len(block) > limit:
-                                raise Skip("资源过大，已跳过。")
-                            if time.monotonic() - started > 45:
-                                raise Skip("下载超时，已跳过。")
-                            body.extend(block)
-                        reply.data = bytes(body)
-                        return reply
+                        if len(body) + len(block) > limit:
+                            raise Skip("资源过大，已跳过。")
+                        if time.monotonic() - started > 45:
+                            raise Skip("下载超时，已跳过。")
+                        body.extend(block)
+                    reply.data = bytes(body)
+                    return reply
             except urllib3.exceptions.SSLError as e:
                 raise Skip("证书校验失败，请检查网址及网站证书。") from e
             except (
@@ -300,7 +379,10 @@ class Client:
         # One retry only if the server explicitly invites a short wait.
         if delay is not None and delay <= 30:
             wait = max(1, delay)
-            self.notify(f"{urlsplit(url).netloc} 请求限流，等待 {wait} 秒后重试一次")
+            host = urlsplit(url).netloc
+            with self._lock:
+                self._cooldown[host] = max(time.monotonic() + wait, self._cooldown.get(host, 0))
+            self.notify(f"{host} 请求限流，等待 {wait} 秒后重试一次")
             if self.stop.wait(wait):
                 self.checkpoint()
             reply = self._get(url, kind)
@@ -330,7 +412,7 @@ class Client:
             rules = Protego.parse(reply.data.decode("utf-8-sig", "replace"))
             rate = rules.request_rate(BOT)
             delay = max(
-                1.0,
+                0.0,
                 rules.crawl_delay(BOT) or 0,
                 rate.seconds / max(1, rate.requests) if rate else 0,
             )
@@ -342,12 +424,15 @@ class Client:
 
     def allowed(self, url: str) -> None:
         root = origin(url)
-        if root not in self.rules:
-            try:
-                self.rules[root] = self._robots(root)
-            except Skip as e:
-                self.rules[root] = str(e)
-        rule = self.rules[root]
+        with self._lock:
+            policy_lock = self._policy_locks.setdefault(root, Lock())
+        with policy_lock:
+            if root not in self.rules:
+                try:
+                    self.rules[root] = self._robots(root)
+                except Skip as e:
+                    self.rules[root] = str(e)
+            rule = self.rules[root]
         if isinstance(rule, str):
             raise Skip(rule)
         if not rule.can_fetch(url, BOT):
@@ -368,10 +453,15 @@ class Client:
             if reply.status in REDIRECTS:
                 target = normalize(reply.headers.get("location", ""), url)
                 check_transport(url, target)
+                if kind == "page" and is_auth_url(target):
+                    # Only the interactive browser follows the sign-in flow.
+                    # Keep the original public URL as the job's sole target.
+                    return Reply(url, reply.status, {}, b"", needs_login=True)
                 url = target
                 continue
             if reply.status == 429:
-                self.limited[origin(url)] = self._rate_limit_message(reply)
+                with self._lock:
+                    self.limited[origin(url)] = self._rate_limit_message(reply)
                 if kind == "page" or same_site(url, site):
                     raise Halt(self.limited[origin(url)])
                 raise Skip(self.limited[origin(url)])

@@ -8,9 +8,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .archive import Archive, Entry
+from .catalog import clean_text, describe_link, is_1688, offer_url
 from .crawl import MAX_IMAGES, Options, Result, embedded_image
 from .extract import link_key, needs_verification
-from .network import MAX_TRANSFER, Reply, Skip, check_link, normalize
+from .network import MAX_TRANSFER, Reply, Skip, check_link, is_auth_url, normalize
 
 REASONS = {
     "wait": "请等网页加载完成，再点击保存。",
@@ -39,6 +40,8 @@ class PreviewBook:
         url = normalize(current)
         if normalize(str(snapshot.get("address", ""))) != url:
             raise Skip("网页地址已变化，请等页面加载完成后再保存。")
+        if is_auth_url(url):
+            raise Skip(REASONS["login"])
         check_link(url, expected or options.url)
         if self.archive and len(self.archive.entries) >= options.pages:
             raise Skip("已经达到设定页数。")
@@ -59,6 +62,7 @@ class PreviewBook:
         if self.characters + len(text) > 16_000_000:
             raise Skip("本次文档已超过文字上限，请先完成并另建一份。")
         images = {}
+        references = []
         unavailable = bool(snapshot.get("skipped"))
         if options.mode != "text" and isinstance(snapshot.get("images"), list):
             budget = 12 * 1024 * 1024
@@ -78,7 +82,15 @@ class PreviewBook:
                     unavailable = True
                     continue
                 remaining -= len(data)
-                images.setdefault(file, str(item.get("caption", ""))[:220])
+                caption = clean_text(item.get("caption", ""), 220)
+                images.setdefault(file, caption)
+                info = describe_link(item.get("href", ""), url)
+                offer_title = clean_text(item.get("title", ""))
+                offer = str(item.get("offerId", ""))
+                if is_1688(url) and re.fullmatch(r"[1-9]\d{7,18}", offer) and offer_title:
+                    info.update(describe_link(offer_url(offer), url, "rendered_offer"))
+                    info["title"] = offer_title
+                references.append({**info, "file": file, "caption": caption})
         if (options.mode == "images" or not text) and not images:
             raise Skip("此页没有浏览器允许保存的图片。可返回后选择“仅正文”。")
         if unavailable:
@@ -89,7 +101,9 @@ class PreviewBook:
             body = "".join(
                 "<p>" + escape(p).replace("\n", "<br>") + "</p>" for p in paragraphs if p.strip()
             )
-        archive.entries.append(Entry(title, url, body, bool(images), list(images.items())))
+        archive.entries.append(
+            Entry(title, url, body, bool(images), list(images.items()), references=references)
+        )
         pages = len(archive.entries)
         message = (
             f"已将 {pages} 页整理为同一份离线文档。" if pages > 1 else "已保存预览中的当前页面。"

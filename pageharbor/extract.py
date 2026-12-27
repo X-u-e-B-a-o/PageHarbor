@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import escape
 from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
+from .catalog import is_1688, picture_info
 from .network import BOT, MEDIA, Reply, Skip, normalize, same_site
 
 PICTURE = re.compile(r"\.(?:avif|bmp|gif|jpe?g|png|webp)$", re.I)
@@ -45,6 +46,7 @@ class Picture:
     node: Tag
     sources: list[str]
     caption: str
+    info: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -81,6 +83,8 @@ def decode(reply: Reply) -> str:
 
 def needs_verification(reply: Reply, html: str) -> bool:
     sample = html[:120000]
+    if re.search(r"<punish-component\b|<title[^>]*>\s*验证码拦截", sample, re.I):
+        return True
     if reply.headers.get("cf-mitigated", "").lower() == "challenge":
         return True
     if re.search(
@@ -90,6 +94,52 @@ def needs_verification(reply: Reply, html: str) -> bool:
     if CHALLENGE.search(sample) and (reply.status != 200 or len(html) < 120000):
         return True
     return bool(reply.status in (403, 503) and re.search("captcha|turnstile|验证", sample, re.I))
+
+
+def looks_like_login(html: str) -> bool:
+    return bool(
+        re.search(
+            r"<title[^>]*>\s*(?:用户登录|会员登录|登录(?:\s*[-－|_]|</title>)|sign in\b|log in\b)",
+            html[:30000],
+            re.I,
+        )
+        or (
+            re.search(r"<input[^>]+\btype\s*=\s*['\"]?password\b", html, re.I)
+            and re.search(r"<(?:h1|title)[^>]*>[^<]{0,50}(?:登录|sign in|log in)", html, re.I)
+        )
+    )
+
+
+def needs_rendering(doc: Document, html: str) -> bool:
+    """Recognize empty app shells, including ones with only a header/navigation."""
+    if "<script" not in html.lower():
+        return False
+    text = doc.text.strip()
+    if not text and not doc.pictures:
+        return True
+    if len(text) > 340 or len(doc.pictures) > 4:
+        return False
+    if re.search(
+        r"enable javascript|需要开启.{0,5}javascript|loading[.…]*$|加载中|请启用.{0,4}javascript",
+        text,
+        re.I,
+    ):
+        return True
+    if re.search(
+        r"""<(?P<tag>div|main|section)\b[^>]*\bid\s*=\s*['"](?:app|root|__next|__nuxt|[\w-]*placeholder)['"][^>]*>\s*</(?P=tag)>""",
+        html,
+        re.I,
+    ):
+        return True
+    return (
+        len(text) < 100
+        and not doc.pictures
+        and bool(
+            re.search(
+                r"document\.write(?:ln)?\s*\(|\.innerHTML\s*\+?=|\.appendChild\s*\(", html, re.I
+            )
+        )
+    )
 
 
 def directives(soup: BeautifulSoup, reply: Reply) -> set[str]:
@@ -216,7 +266,14 @@ def get_sources(img: Tag, base: str) -> list[str]:
         for name in ("data-srcset", "srcset"):
             if node.get(name):
                 choices.extend(srcset(node[name])[:2])
-    for name in ("data-src", "data-lazy-src", "data-url", "data-actualsrc", "src"):
+    for name in (
+        "data-src",
+        "data-lazy-src",
+        "data-url",
+        "data-actualsrc",
+        "data-rendered-src",
+        "src",
+    ):
         if img.get(name):
             choices.append(img[name])
     urls, embedded = [], []
@@ -329,6 +386,9 @@ def extract(reply: Reply, html: str, mode: str) -> Document:
                 anchor.append(soup.new_tag("img", src=target, alt=anchor.get_text(" ", strip=True)))
     allowed = "noimageindex" not in rules
     pictures = []
+    shop = None
+    if is_1688(reply.url):
+        shop = re.match(r"^(.{2,64}?(?:公司|商行|经营部|厂|店))店铺(?:推荐|首页|商品)", name)
     for image in root.find_all("img"):
         sources = (
             get_sources(image, base)
@@ -339,7 +399,14 @@ def extract(reply: Reply, html: str, mode: str) -> Document:
             image.decompose()
             continue
         desc = image.get("alt") or image.get("title") or ""
-        pictures.append(Picture(image, sources, " ".join(desc.split())[:250]))
+        caption = " ".join(desc.split())[:250]
+        info = picture_info(image, base, caption)
+        if shop and (info.get("price") or info.get("link_kind") == "product"):
+            info.setdefault("seller", shop[1])
+            info.setdefault(
+                "seller_url", urlsplit(reply.url)._replace(path="/", query="", fragment="").geturl()
+            )
+        pictures.append(Picture(image, sources, caption, info))
     sanitize(root, base)
     return Document(
         name, reply.url, root, pictures, next_pages, links, root.get_text(" ", strip=True), allowed

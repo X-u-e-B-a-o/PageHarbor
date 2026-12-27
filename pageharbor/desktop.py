@@ -17,24 +17,12 @@ import webview
 
 from .clip import PreviewBook
 from .crawl import Job, Options
-from .extract import needs_verification
 from .library import item_path, recent
-from .network import MAX_PAGE, Reply, Skip, check_link, normalize, resolve, same_site
+from .network import Skip, check_link, is_auth_url, normalize, resolve, same_site
+from .render import OFFER, RenderControl, wait_for_page
 
 UI = Path(__file__).with_name("ui")
-ACTIVE = ("running", "manual", "stopping", "preview")
-
-# Called only when the user explicitly imports the currently visible page.
-# Do not read browser credentials, local storage, forms, or cookie values.
-READ_PAGE = """
-(() => {
-    const root = document.documentElement.cloneNode(true);
-    root.querySelectorAll('script,style,iframe,input,textarea,select,button,object,embed,video,audio,template')
-        .forEach(el => el.remove());
-    const markup = root.outerHTML;
-    return {address:location.href, markup:markup.length <= 5242880 ? markup : ''};
-})()
-"""
+ACTIVE = ("running", "rendering", "manual", "stopping", "preview")
 
 
 def interface(key: str) -> str:
@@ -71,10 +59,9 @@ class Desktop:
         self._lock = threading.RLock()
         self._state = {"status": "idle"}
         self._stop = threading.Event()
-        self._resume = threading.Event()
+        self._control = RenderControl()
         self._viewer = None
         self._pending = ""
-        self._html = None
         self._clip: PreviewBook | None = None
         self._directives: dict[str, tuple[int, set[str]]] = {}
 
@@ -95,8 +82,16 @@ class Desktop:
 
     def _work(self, options):
         try:
-            job = Job(options, self._directory, self._stop, self._report, self._manual)
-            self._finish(job.run())
+            job = Job(options, self._directory, self._stop, self._report, self._render)
+            try:
+                result = job.run()
+            finally:
+                with self._lock:
+                    viewer, self._viewer = self._viewer, None
+                    self._directives.clear()
+                if viewer:
+                    viewer.destroy()
+            self._finish(result)
         except PermissionError:
             self._error("没有写入权限，请选择其他保存位置。")
         except OSError:
@@ -123,23 +118,76 @@ class Desktop:
         with self._lock:
             self._state.update(status="error", message=text)
 
-    def _manual(self, url, reason):
+    def _render_status(self, kind, message):
+        with self._lock:
+            if self._stop.is_set() or self._state["status"] not in ("manual", "rendering"):
+                return
+            self._state.update(
+                status="manual" if kind else "rendering", reason=kind, message=message
+            )
+            if update := getattr(self._viewer, "_preview_progress", None):
+                update(self._snapshot())
+
+    def _render(self, url, reason):
         with self._lock:
             if self._stop.is_set():
                 return None
             self._pending = url
-            self._html = None
-            self._resume.clear()
-            self._state.update(status="manual", message=reason, domain=urlsplit(url).netloc)
-        self._resume.wait()
-        with self._lock:
-            html = self._html
-            self._pending = ""
-            self._html = None
+            self._control = RenderControl()
             self._state.update(
-                status="running" if not self._stop.is_set() else "stopping", message="正在整理页面"
+                status="rendering",
+                reason="",
+                message="正在打开内置浏览器…",
+                domain=urlsplit(url).netloc,
             )
-        return html
+            viewer = self._viewer
+        try:
+            if viewer is not None:
+                # Do not create a second private window when moving to the next page.
+                viewer.load_url(url)
+                viewer.show()
+                self._render_status("", "正在载入下一页…")
+            else:
+                self._open_viewer()
+                with self._lock:
+                    viewer = self._viewer
+            if viewer is None:
+                return None
+            data = wait_for_page(
+                viewer,
+                url,
+                self._stop,
+                lambda message: self._render_status("", message),
+                control=self._control,
+                pause=self._render_status,
+            )
+            if not data:
+                return None
+            address, html = data
+            with self._lock:
+                code, rules = self._directives.get(address, (200, set()))
+            if code >= 400:
+                raise Skip(f"浏览器返回 HTTP {code}，未保存错误页。")
+            if rules.intersection({"none", "noarchive"}):
+                raise Skip("页面声明不允许归档，未保存。")
+            for directive in rules.intersection({"noimageindex", "nofollow"}):
+                html = f'<meta name="robots" content="{directive}">' + html
+            return html
+        except Skip:
+            raise
+        except Exception as exc:
+            raise Skip("浏览器加载未完成，请重新打开目标页。") from exc
+        finally:
+            with self._lock:
+                self._pending = ""
+                self._state.update(
+                    status="stopping" if self._stop.is_set() else "running",
+                    message="正在整理网页",
+                    reason="",
+                )
+                hide = viewer and self._viewer is viewer
+            if hide:
+                viewer.hide()
 
     @staticmethod
     def _public_page(url):
@@ -203,6 +251,9 @@ class Desktop:
             raise Skip("网页正在加载，请稍后再试。")
         address = normalize(current)
         check_link(address)
+        if is_auth_url(address):
+            viewer.load_url(expected)
+            raise Skip("已在同一窗口返回目标页，等内容显示后即可保存。")
         if not same_site(address, expected):
             raise Skip("域名已变化。如需保存，请核对新网址并在地址栏点“前往”。")
         with self._lock:
@@ -213,7 +264,9 @@ class Desktop:
             raise Skip("页面声明不允许归档，未保存。")
         mode = "text" if "noimageindex" in directives else book.options.mode
         script = (UI / "clip.js").read_text(encoding="utf-8")
-        snapshot = viewer.evaluate_js(script.replace("__IMAGE_MODE__", mode))
+        snapshot = viewer.evaluate_js(
+            script.replace("__IMAGE_MODE__", mode).replace("__PROJECT_OFFER__", OFFER)
+        )
         with self._lock:
             if self._viewer is not viewer or book is not self._clip or self._pending != expected:
                 raise Skip("预览已变化，请重新确认。")
@@ -241,7 +294,7 @@ class Desktop:
     def _open_viewer(self):
         with self._lock:
             state = self._state["status"]
-            if state not in ("manual", "preview"):
+            if state not in ("rendering", "manual", "preview"):
                 return
             url = self._pending
             existing = self._viewer
@@ -250,11 +303,11 @@ class Desktop:
             existing.restore()
             return
         preview = state == "preview"
-        action = "确认后回主窗口保存" if preview else "完成后回到主窗口"
+        action = "预览" if preview else "载入完成后自动继续"
         viewer = webview.create_window(
             f"PageHarbor  ·  {urlsplit(url).netloc}  ·  {action}",
             url=url,
-            width=920,
+            width=980 if preview else 1080,
             height=610 if preview else 700,
             min_size=(620, 390),
             text_select=True,
@@ -271,6 +324,9 @@ class Desktop:
                 address = normalize(str(response.url))
             except Skip:
                 return
+            # Keep navigation policy only for the requested site. No login state is read.
+            if not same_site(address, url) or is_auth_url(address):
+                return
             rule = next(
                 (str(v) for k, v in response.headers.items() if str(k).lower() == "x-robots-tag"),
                 "",
@@ -283,8 +339,7 @@ class Desktop:
                     )
 
         viewer.events.closed += closed
-        if preview:
-            viewer.events.response_received += response_received
+        viewer.events.response_received += response_received
         with self._lock:
             active = self._state["status"] == state and self._pending == url
             if active:
@@ -304,32 +359,12 @@ class Desktop:
 
     def _continue(self, skip=False):
         with self._lock:
-            if self._state["status"] != "manual":
+            if self._state["status"] not in ("manual", "rendering"):
                 return
-            url, viewer = self._pending, self._viewer
-        html = None
-        if not skip:
-            if not viewer:
-                raise Skip("请先打开网页，等正文显示后再继续。")
-            if normalize(viewer.get_current_url() or "") != url:
-                raise Skip("请返回原来的公开网址，再点击读取。")
-            current = viewer.evaluate_js(READ_PAGE)
-            if not isinstance(current, dict) or normalize(current.get("address", "")) != url:
-                raise Skip("网页尚未就绪，或已离开原地址。")
-            html = current.get("markup")
-            if not isinstance(html, str) or not html or len(html.encode()) > MAX_PAGE:
-                raise Skip("网页为空或过大，请跳过此页。")
-            if needs_verification(Reply(url, 200, {}, b""), html):
-                raise Skip("仍在显示验证页面。请完成验证，等正文出现后再继续。")
-        with self._lock:
-            if self._pending != url or self._state["status"] != "manual":
-                return
-            self._html = html
-            self._viewer = None
-            self._state.update(status="running", message="正在继续归档")
-            self._resume.set()
-        if viewer:
-            viewer.destroy()
+            if skip:
+                self._control.skip.set()
+            else:
+                self._control.retry.set()
 
     def _cancel(self):
         with self._lock:
@@ -344,7 +379,7 @@ class Desktop:
             elif self._state["status"] in ACTIVE:
                 self._state.update(status="stopping", message="正在停止，保留已保存的内容…")
             self._stop.set()
-            self._resume.set()
+            self._control.skip.set()
             viewer = self._viewer
             self._viewer = None
         if viewer:
@@ -362,7 +397,7 @@ class Desktop:
                     data.get("respectRobots", False),
                 )
                 self._stop = threading.Event()
-                self._resume = threading.Event()
+                self._control = RenderControl()
                 self._state = {
                     "status": "running",
                     "pages": 0,
@@ -396,8 +431,9 @@ class Desktop:
                     raise Skip("请刷新最近归档后重试。")
                 target = item_path(self._directory, name, action == "historyRead")
             reveal(target)
-        if action in ("read", "folder") and not active and self._folder:
-            path = self._folder / "index.html" if action == "read" else self._folder
+        if action in ("read", "folder", "imageIndex") and not active and self._folder:
+            name = {"read": "index.html", "imageIndex": "images.html"}.get(action)
+            path = self._folder / name if name else self._folder
             if path.is_symlink() or self._folder.is_symlink() or not path.exists():
                 raise Skip("归档已移动，请在保存位置查看。")
             reveal(path)

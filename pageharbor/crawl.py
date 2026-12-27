@@ -1,4 +1,4 @@
-"""A bounded, sequential crawl. The UI owns the optional human interaction."""
+"""Sequential documents with bounded concurrent image transfers. The UI owns the optional human interaction."""
 
 from __future__ import annotations
 
@@ -8,13 +8,23 @@ import hashlib
 import re
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from urllib.parse import unquote, urlsplit
 
 from .archive import Archive, Entry
-from .extract import Document, decode, extract, link_key, needs_verification, refresh_target
+from .extract import (
+    Document,
+    decode,
+    extract,
+    link_key,
+    looks_like_login,
+    needs_rendering,
+    needs_verification,
+    refresh_target,
+)
 from .network import (
     MAX_IMAGE,
     Cancelled,
@@ -24,11 +34,13 @@ from .network import (
     RobotsDenied,
     Skip,
     check_transport,
+    is_auth_url,
     normalize,
     same_site,
 )
 
 MAX_IMAGES = 500
+IMAGE_WORKERS = 8
 Reporter = Callable[[dict], None]
 Manual = Callable[[str, str], str | None]
 
@@ -100,10 +112,11 @@ class Job:
         self.limit_reached = False
         self.content_seen: set[bytes] = set()
 
-    def progress(self, message: str):
+    def progress(self, message: str, fraction: float = 0.18):
         self.report(
             {
                 "message": message,
+                "fraction": fraction,
                 "pages": len(self.archive.entries),
                 "images": len(self.archive.assets),
                 "attempts": self.attempts,
@@ -123,80 +136,104 @@ class Job:
         # transferred to the HTTP client. Any further URL has its own policy check.
         if needs_verification(Reply(reply.url, 200, {}, b""), html):
             raise Skip("网页仍显示验证提示，未保存验证页。")
+        if looks_like_login(html):
+            raise Skip("网页仍在登录，未保存登录页面。")
         return html
 
     def _document(self, reply: Reply) -> Document:
+        if is_auth_url(reply.url):
+            raise Skip("请使用要保存的网页地址，登录页本身不能归档。")
         html = decode(reply)
         if needs_verification(reply, html):
             html = self._manual(reply, "网站需要人工验证")
         elif reply.status in (403, 503):
             raise Skip(f"网站拒绝访问或暂不可用（HTTP {reply.status}）。")
-        doc = extract(reply, html, self.options.mode)
-        if (
-            (
-                not doc.text
-                or (
-                    len(doc.text) < 160
-                    and re.search(
-                        r"enable javascript|需要开启.{0,5}javascript|loading\.*$|加载中",
-                        doc.text,
-                        re.I,
-                    )
-                )
-            )
-            and not doc.pictures
-            and "<script" in html.lower()
-        ):
-            html = self._manual(reply, "页面需要浏览器加载")
+        elif reply.needs_login or (reply.mime != "text/plain" and looks_like_login(html)):
+            html = self._manual(reply, "网站要求确认登录")
+        else:
             doc = extract(reply, html, self.options.mode)
-        return doc
+            if not needs_rendering(doc, html):
+                return doc
+            html = self._manual(reply, "页面需要浏览器加载")
+        return extract(reply, html, self.options.mode)
 
-    def _picture(self, src: str) -> str:
-        key = hashlib.sha256(src.encode()).hexdigest() if src.startswith("data:") else src
-        if key in self.cache:
-            return self.cache[key]
-        if key in self.failed:
-            raise Skip("已跳过重复的无效地址。")
-        try:
-            if src.startswith("data:"):
-                data, url = embedded_image(src), src
-            else:
-                reply = self.client.fetch(src, "image")
-                data, url = reply.data, reply.url
-            file = self.archive.store(data, url)
-        except Skip:
-            self.failed.add(key)
-            raise
-        self.cache[key] = file
-        return file
+    def _download(self, src: str) -> tuple[bytes, str]:
+        self.client.checkpoint()
+        if src.startswith("data:"):
+            return embedded_image(src), "data:inline"
+        reply = self.client.fetch(src, "image")
+        return reply.data, reply.url
+
+    @staticmethod
+    def _key(src: str) -> str:
+        return hashlib.sha256(src.encode()).hexdigest() if src.startswith("data:") else src
 
     def _illustrate(self, doc: Document):
         if not doc.images_allowed and self.options.mode != "text":
             self.archive.note(doc.url, "页面要求不收录图片。")
-        for i, pic in enumerate(doc.pictures, 1):
-            self.client.checkpoint()
-            if len(self.archive.assets) >= MAX_IMAGES:
-                if not self.limit_reached:
-                    self.archive.note(doc.url, "已到 500 张图片上限，继续处理文字。")
-                    self.limit_reached = True
-                break
-            self.progress(
-                f"正在保存第 {len(self.archive.entries) + 1} 页图片 · {i} / {len(doc.pictures)}"
-            )
-            for src in pic.sources:
-                try:
-                    file = self._picture(src)
-                except Skip as e:
-                    reason = str(e)
-                    continue
-                pic.node.attrs = {"src": file, "alt": pic.caption, "loading": "lazy"}
-                parent = pic.node.find_parent("a")
-                if parent and parent.get("href") in pic.sources:
-                    parent["href"] = file
-                break
-            else:
-                if reason not in ("已忽略小图标。", "已跳过重复的无效地址。"):
-                    self.archive.note(pic.sources[0], reason)
+        pictures = doc.pictures
+        if not pictures:
+            return
+        pending = {}
+        pool = ThreadPoolExecutor(max_workers=IMAGE_WORKERS, thread_name_prefix="image")
+
+        def queue(src):
+            key = self._key(src)
+            if key not in pending and key not in self.cache and key not in self.failed:
+                pending[key] = pool.submit(self._download, src)
+            return key
+
+        def obtain(src):
+            key = queue(src)
+            if key in self.cache:
+                return self.cache[key]
+            if key in self.failed:
+                raise Skip("已跳过重复的无效地址。")
+            try:
+                data, url = pending.pop(key).result()
+                self.client.checkpoint()
+                self.cache[key] = self.archive.store(data, url)
+            except Skip:
+                self.failed.add(key)
+                raise
+            return self.cache[key]
+
+        try:
+            # Small look-ahead limits memory. Only this thread assigns filenames,
+            # updates the archive and mutates the DOM, always in document order.
+            ahead = 0
+            self.progress(f"准备并发下载 · 共 {len(pictures)} 个图片位置", 0.28)
+            for i, pic in enumerate(pictures, 1):
+                self.client.checkpoint()
+                if len(self.archive.assets) >= MAX_IMAGES:
+                    if not self.limit_reached:
+                        self.archive.note(doc.url, "已到 500 张图片上限，继续处理文字。")
+                        self.limit_reached = True
+                    break
+                while ahead < min(len(pictures), i + IMAGE_WORKERS - 1):
+                    queue(pictures[ahead].sources[0])
+                    ahead += 1
+                for src in pic.sources:
+                    try:
+                        file = obtain(src)
+                    except Skip as e:
+                        reason = str(e)
+                        continue
+                    pic.node.attrs = {"src": file, "alt": pic.caption, "loading": "lazy"}
+                    parent = pic.node.find_parent("a")
+                    if parent and parent.get("href") in pic.sources:
+                        parent["href"] = file
+                    break
+                else:
+                    if reason not in ("已忽略小图标。", "已跳过重复的无效地址。"):
+                        self.archive.note(pic.sources[0], reason)
+                self.progress(
+                    f"第 {len(self.archive.entries) + 1} 页 · 已处理 {i}/{len(pictures)} 个图片位置 · 已存 {len(self.archive.assets)} 张不同图片",
+                    0.28 + 0.70 * i / len(pictures),
+                )
+                self.client.checkpoint()
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def _page(self, reply: Reply, requested: str) -> tuple[list[str], list[str]]:
         if reply.mime.startswith("image/") and 200 <= reply.status < 300:
@@ -310,6 +347,8 @@ class Job:
             status, message = "partial", str(e)
         except Exception as e:
             status, message = "partial", f"处理遇到异常（{type(e).__name__}），已尝试保留结果。"
+        finally:
+            self.client.close()
         pages, images = len(self.archive.entries), len(self.archive.assets)
         if not pages and not images and status != "cancelled":
             status = "restricted" if restricted else "error"
@@ -329,6 +368,6 @@ class Job:
                 pages < self.options.pages or images or self.options.mode != "text"
             ):
                 status = "partial"
-        self.progress("正在生成离线文档")
+        self.progress("正在生成离线文档", 0.99)
         folder = self.archive.finish(message)
         return Result(folder, status, message, pages, images, self.archive.notes)

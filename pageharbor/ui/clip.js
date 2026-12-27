@@ -2,6 +2,7 @@
   // Read only after the user chooses Save current page in the trusted window.
   // Never fetch resources, drive the page, inspect cookies, or read form values.
   const imageMode = '__IMAGE_MODE__';
+  const matchOffer = __PROJECT_OFFER__;
   const shown = el => {
     const s = getComputedStyle(el);
     return el.getClientRects().length > 0 && s.visibility !== 'hidden'
@@ -27,11 +28,16 @@
   let budget = 12 * 1024 * 1024;
   for (const el of Array.from(document.images).slice(0,300)) {
     if (result.images.length >= 80 || budget <= 0) break;
-    if (!el.complete || !el.currentSrc || seen.has(el.currentSrc) || !shown(el)) continue;
+    if (!el.complete || !el.currentSrc || !shown(el)) continue;
+    let offer;
+    try { offer=matchOffer(el); } catch (_) {}
+    const href=el.closest('a[href]')?.href || '';
+    const use=[el.currentSrc, offer?.id || href].join(' ');
+    if (seen.has(use)) continue;
     const w=el.naturalWidth, h=el.naturalHeight;
     if (!w || !h || Math.min(w,h)<3 || (imageMode==='auto' && Math.max(w,h)<64)) continue;
     if (w*h>12000000) {result.skipped++;continue;}
-    seen.add(el.currentSrc);
+    seen.add(use);
     try {
       const canvas=document.createElement('canvas');
       canvas.width=w;canvas.height=h;
@@ -42,7 +48,8 @@
         result.skipped++;continue;
       }
       budget-=data.length;
-      result.images.push({data, caption:(el.alt || el.title || '').slice(0,220)});
+      result.images.push({data, href:href.slice(0,8192), caption:(el.alt || el.title || '').slice(0,220),
+        offerId:offer?.id, title:offer?.title});
     } catch (_) {
       // A cross-origin canvas can be unreadable. Do not retry or request a copy.
       result.skipped++;

@@ -10,17 +10,21 @@ from PyObjCTools import AppHelper
 
 
 def title_for(state):
-    if state["status"] != "preview":
-        return "读取并继续"
+    if state["status"] == "rendering":
+        return "自动加载中…"
+    if state["status"] == "manual":
+        return {"login": "返回目标页", "away": "返回目标页", "timeout": "重新载入"}.get(
+            state.get("reason"), "检查进度"
+        )
     if state["total"] == 1:
         return "保存当前页"
     return f"加入第 {state['pages'] + 1} 页"
 
 
 def update(bar, state):
-    if state.get("status") not in ("manual", "preview"):
+    if state.get("status") not in ("manual", "rendering", "preview"):
         return
-    bar.add_button.setEnabled_(True)
+    bar.add_button.setEnabled_(state["status"] != "rendering")
     bar.add_button.setTitle_(title_for(state))
     if bar.multi:
         bar.finish_button.setEnabled_(state["pages"] > 0)
@@ -38,7 +42,7 @@ def run_action(bar, action, data):
         bar.go_button.setEnabled_(False)
         bar.address.setEnabled_(False)
     if action in ("save_preview", "resume"):
-        bar.add_button.setTitle_("正在保存…")
+        bar.add_button.setTitle_("正在处理…" if action == "resume" else "正在保存…")
 
     def done(state):
         if not state:
@@ -55,7 +59,7 @@ def run_action(bar, action, data):
 
     def work():
         state = bar.respond(action, data)
-        if state and state.get("status") in ("manual", "preview"):
+        if state and state.get("status") in ("manual", "rendering", "preview"):
             AppHelper.callAfter(done, state)
 
     # WebKit uses the main queue to evaluate JS, so wait for it on another thread.
@@ -103,7 +107,9 @@ def attach(viewer, url, state, respond):
 
         bar.add_button = button(title_for(state), "savePage:", width - 132, 123)
         bar.add_button.setKeyEquivalent_("s")
-        bar.add_button.setToolTip_("保存当前可见页面  ⌘S")
+        bar.add_button.setToolTip_(
+            "保存当前可见页面  ⌘S" if bar.preview else "登录后会自动继续，如仍在登录页可点此返回"
+        )
         if bar.multi:
             view.setAutoresizingMask_(A.NSViewWidthSizable)
             counter = A.NSTextField.labelWithString_("")

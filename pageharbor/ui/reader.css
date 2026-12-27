@@ -2,7 +2,9 @@
 :root{color-scheme:light dark;--ink:#1b1c21;--paper:#ffffff;--accent:#2358cc;--muted:#666a75;--line:#e2e4e9;--tint:#f6f7f9}
 @media(prefers-color-scheme:dark){:root{--ink:#eeeff2;--paper:#17181b;--accent:#93b6ff;--muted:#a7abb5;--line:#373a41;--tint:#23242b}}
 body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.78 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}
-main{max-width:890px;padding:56px 6% 32px;margin:auto}
+main{max-width:1032px;padding:52px clamp(18px,5vw,56px) 32px;margin:auto}
+main:not(:has(.grid)){max-width:850px}
+main:has(.jump){max-width:1180px}
 main>h1,.page>h2{font-size:clamp(26px,4vw,38px);line-height:1.24;margin:18px 0 8px;letter-spacing:-.02em}
 a{color:var(--accent);text-underline-offset:3px}
 .brand,header,footer,nav span{color:var(--accent);font-size:14px;font-weight:650}
@@ -24,8 +26,34 @@ blockquote{border-left:3px solid var(--accent);color:var(--muted);margin:18px 0;
 code,pre{font: .9em/1.6 ui-monospace,monospace;background:var(--tint);border-radius:6px;padding:3px}
 pre{padding:16px;overflow:auto}
 pre code{font-size:inherit}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(182px,100%),1fr));gap:20px 14px;margin:20px 0 34px}
-.grid figure{margin:0;break-inside:avoid}
-.grid img{width:100%;aspect-ratio:4/3;object-fit:contain;background:var(--tint)}
-.grid figcaption{margin-top:5px;line-height:1.4}
-@media print{body{color:#17181a;background:white;font-size:11pt}main{padding:0}header a,footer{display:none}.page{break-before:page}img,pre,figure,tr{break-inside:avoid}pre{white-space:pre-wrap}}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+.summary{margin:10px 0 20px}
+.brand a,.tools a,.grid a{text-decoration:none}
+.tools,.links,.label,.meta{display:flex;flex-wrap:wrap;align-items:center;gap:5px 14px}
+.tools{margin:12px 0 24px;gap:10px}
+.tools a{font-size:14px;font-weight:550;border:1px solid var(--line);border-radius:9px;padding:6px 14px}
+.tools a:first-child{background:var(--accent);color:var(--paper);border-color:var(--accent)}
+.tools a:hover{filter:brightness(.92)}
+summary{cursor:pointer;font-weight:600}
+.jump,.original{padding:13px 17px;border-radius:12px;background:var(--tint);margin:20px 0;font-size:15px}
+.jump div{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:6px;margin:14px 0 6px}
+.jump a{font-variant-numeric:tabular-nums;text-align:center;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:3px;text-decoration:none}
+.jump a:hover{border-color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(226px,100%),1fr));gap:22px 18px;margin:28px 0 40px;align-items:start}
+.grid figure{margin:0;break-inside:avoid;scroll-margin-top:30px;min-width:0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--paper)}
+.grid figure:target{outline:3px solid var(--accent);outline-offset:3px;box-shadow:0 6px 22px #2441af24}
+.grid img{display:block;width:100%;aspect-ratio:1;object-fit:contain;border-radius:0;background:var(--tint)}
+.grid figcaption{padding:12px 14px 15px;line-height:1.46}
+.label{justify-content:space-between;margin-bottom:8px}
+.label a{font-weight:650;font-size:14px;font-variant-numeric:tabular-nums}
+.grid .muted,.sku{color:var(--muted);font-size:12px;font-weight:400}
+.grid .caption{font-size:14px;color:var(--ink);font-weight:530}
+.meta{margin-top:7px;font-size:12px;gap:3px 10px}
+.meta strong{font-size:17px;color:var(--ink);font-variant-numeric:tabular-nums}
+.links{font-size:13px;font-weight:600;margin-top:9px;gap:5px 10px}
+.links:empty,.label:last-child{margin:0}
+.grid a:hover{text-decoration:underline}
+.use+.use{margin-top:10px;border-top:1px solid var(--line);padding-top:12px}
+@media(max-width:635px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 10px}.grid figcaption{padding:10px}.grid .caption{font-size:13px}.label{gap:3px}.label a,.grid .muted{font-size:12px}}
+@media(max-width:365px){.grid{grid-template-columns:1fr}}
+@media print{body{color:#17181a;background:white;font-size:11pt}main{padding:0}header a,footer,.tools,.jump{display:none}.page{break-before:page}img,pre,figure,tr{break-inside:avoid}pre{white-space:pre-wrap}.original>*{display:block}}

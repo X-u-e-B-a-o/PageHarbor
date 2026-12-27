@@ -94,7 +94,7 @@
        <label><input type="radio" value="images" name="mode">
          <span><svg class="ico"><use href="#image"/></svg>仅图片</span></label>
       </div>
-      <p class="hint" id="modeHint">保留正文和插图，图片较多时自动排成图库。</p>
+      <p class="hint" id="modeHint">自动加载动态网页，保留正文、图片和可识别的商品链接。</p>
      </div>
     </div>
     <div class="setting">
@@ -148,7 +148,7 @@
    <section id="manual" hidden>
     <p id="manualText"></p>
     <button id="openViewer" class="secondary">打开网页</button>
-    <button id="resume" class="primary">读取当前页并继续</button>
+    <button id="resume" class="primary">返回目标页</button>
     <button id="skip" class="plain">跳过此页</button>
    </section>
    <div id="output" hidden>
@@ -165,6 +165,7 @@
    <button id="fallback" class="primary" hidden>打开单页预览<svg class="ico"><use href="#arrow"/></svg></button>
    <button id="reopen" class="secondary" hidden>查看预览</button>
    <button id="saveCurrent" class="primary" hidden>保存当前页</button>
+   <button id="imageIndex" class="secondary" hidden>图片索引</button>
    <button id="folderButton" class="secondary"><svg class="ico"><use href="#folder"/></svg>显示文件夹</button>
    <button id="read" class="primary">打开文档<svg class="ico"><use href="#arrow"/></svg></button>
   </div></footer>
@@ -182,17 +183,17 @@
  <h3>01　输入网址与页数</h3>
  <p>填写你有权保存的公开网址。按 ⌘L 选中网址栏，按 ⌘↵ 开始归档。Windows 和 Linux 使用 Ctrl 替代 ⌘。页数含起始页，最多尝试 100 页。多页可选“只跟随下一页”，遇到末页会提前结束。</p>
  <h3>02　选择需要的内容</h3>
- <p>智能归档保留正文和图片，图片较多时会排成图库。仅正文跳过图片。仅图片优先查找高清图，按内容去重。视频、登录后内容和付费页面不适用。</p>
+ <p>智能归档保留正文和图片，图片较多时会排成图库。仅正文跳过图片。仅图片优先查找高清图，按内容去重。视频和付费页面不适用。只保存有权留存的内容。</p>
  <h3>03　检查位置，开始归档</h3>
- <p>“最近归档”可以搜索当前目录下最近的 30 个归档。每次保存都会建立独立文件夹，包含离线网页、Markdown 和来源清单。想存为 PDF，可在浏览器打开文档后选择“打印”并存储为 PDF。</p>
+ <p>“最近归档”可以搜索当前目录下最近的 30 个归档。每次保存都会建立独立文件夹，包含离线网页、Markdown 和来源清单。有图片时，点“图片索引”可按编号找图，查看商品与来源链接，或下载 CSV 表格。想存为 PDF，可在浏览器打开文档后选择“打印”并存储为 PDF。</p>
  <h3>怎样自己选择第 2 页？</h3>
  <p>页数填 2，点“逐页预览”。看过第一篇后点“加入第 1 页”，再点网页链接，或输入另一个网址并点“前往”。点“加入第 2 页”后，两页保存在同一份文档里。每页都立即写盘，也可提前完成。Mac 可在预览窗口按 ⌘S。</p>
  <p>页数为 1 时可选“单页预览”。预览只整理你确认过的可见文字和浏览器允许读取的图片，不额外下载资源。请勿在预览中登录。</p>
  <h3>“先检查 robots.txt”是什么？</h3>
  <p>默认直接请求公开网页。勾选后，自动归档先读取站点的爬虫规则，遇到不允许的路径会停下。网站可能另外要求登录、验证或限制访问。</p>
- <h3>遇到人机验证怎么办？</h3>
- <p>点击“打开网页”，在独立窗口中手动完成，等正文显示后返回主窗口点击“读取当前页并继续”。如果网站不支持这个窗口，可跳过或停止。请勿输入账号密码。</p>
- <p class="notice">请遵守网站条款和版权要求。自动归档检查页面归档声明，对同一主机的请求至少间隔 1 秒。若站点拒绝访问，请尊重其限制。</p>
+ <h3>动态页、登录和验证</h3>
+ <p>动态页会自动打开并加载。登录或验证请在网站自己的窗口完成，回到目标页后程序自动继续。如仍停在中转页，点击“返回目标页”。不保存登录表单，不把浏览器 Cookie 复制到下载器。</p>
+ <p class="notice">请遵守网站条款和版权要求。自动归档检查页面声明。网页顺序读取，图片并发下载，按原始顺序编号。若站点拒绝访问，请尊重其限制。</p>
 </dialog>
 <script>/*APP_CODE*/</script>
 </body></html>
