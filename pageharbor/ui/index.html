@@ -24,107 +24,148 @@
  <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
  <symbol id="alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></symbol>
  <symbol id="path" viewBox="0 0 24 24"><path d="M5 4v10a2 2 0 0 0 2 2h12m-4-4 4 4-4 4"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5.5V11h5.5M12 7v5l3.1 2"/></symbol>
+ <symbol id="moon" viewBox="0 0 24 24"><path d="M20.5 14.3A8.9 8.9 0 0 1 9.7 3.5a8.9 8.9 0 1 0 10.8 10.8Z"/></symbol>
+ <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+ <symbol id="paste" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M8 5H6a2 2 0 0 0-2 2v12c0 1 .9 2 2 2h12a2 2 0 0 0 2-2V7c0-1-.9-2-2-2h-2M8 12h8m-8 4h5"/></symbol>
+ <symbol id="world" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="3.8" ry="9"/><path d="M3 12h18"/></symbol>
+ <symbol id="type" viewBox="0 0 24 24"><path d="M4 8V5h16v3M12 5v14m-4 0h8"/></symbol>
+ <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+ <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+ <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+ <symbol id="smallFolder" viewBox="0 0 24 24"><path fill="#4188EC" stroke="none" d="M1.5 6a2 2 0 0 1 2-2H9c2 0 2 2 4 2h7.5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2z"/><rect x="3" y="8" width="18" height="6" rx="1.5" fill="#DFECFF" stroke="none"/><rect x="1.5" y="9" width="21" height="11" rx="2" fill="#69AEFF" stroke="none"/></symbol>
 </svg>
-<header><div class="wrap nav">
- <div class="brand"><!--BRAND--><span>PageHarbor</span></div>
- <button class="plain" id="how"><svg class="ico"><use href="#help"/></svg>使用说明</button>
-</div></header>
-<main class="wrap">
- <section class="intro">
-   <div><h1 id="heading">新建离线归档</h1><p id="subheading">输入网页地址，把文字和图片保存到本地。</p></div>
-   <div class="scene"><!--HARBOR--></div>
- </section>
- <form class="panel" id="setup" novalidate>
-  <div class="first">
-   <div>
-    <label class="label" for="url">起始网址</label>
-    <div class="input" id="urlBox">
-     <svg class="ico"><use href="#link"/></svg>
-     <input id="url" type="text" inputmode="url" spellcheck="false" autocomplete="off" maxlength="8192" placeholder="粘贴网址，例如 https://example.com">
+<header>
+ <div class="nav wrap">
+  <div class="brand"><!--BRAND--><span>PageHarbor</span></div>
+  <div class="toolbar">
+   <button id="history" class="tool"><svg class="ico"><use href="#clock"/></svg>最近归档</button>
+   <span class="divider"></span>
+   <button id="theme" class="icon-btn" aria-label="切换深色模式" title="切换深色模式"><svg class="ico"><use href="#moon"/></svg></button>
+   <button id="how" class="icon-btn" aria-label="使用说明" title="使用说明"><svg class="ico"><use href="#help"/></svg></button>
+  </div>
+ </div>
+</header>
+<main>
+ <form id="setup" novalidate>
+  <div class="content wrap">
+   <div class="address">
+    <label class="label" for="url">网页地址</label>
+    <div class="urlBox" id="urlBox">
+     <svg class="ico"><use href="#world"/></svg>
+     <input id="url" type="text" inputmode="url" spellcheck="false" autocomplete="off" maxlength="8192" placeholder="粘贴或拖入网址，例如 https://example.com">
      <button type="button" class="icon-btn" id="clear" aria-label="清空网址" hidden><svg class="ico"><use href="#close"/></svg></button>
+     <button type="button" class="secondary" id="paste"><svg class="ico"><use href="#paste"/></svg>粘贴</button>
+    </div>
+    <div id="formError" class="error" role="alert" hidden></div>
+   </div>
+   <div class="options">
+    <div class="setting">
+     <label for="pages" class="label">抓取页数</label>
+     <div class="pageControl">
+      <div class="stepper">
+       <button type="button" class="icon-btn" id="less" aria-label="减少页数" disabled><svg class="ico"><use href="#minus"/></svg></button>
+       <input id="pages" type="number" min="1" max="100" step="1" value="1" inputmode="numeric" title="1 至 100 页，包含起始页">
+       <button type="button" class="icon-btn" id="more" aria-label="增加页数"><svg class="ico"><use href="#plus"/></svg></button>
+      </div>
+      <span id="one" class="hint">只保存当前页，最多可设 100 页</span>
+      <div id="multi" hidden>
+       <label class="select"><select id="scope" aria-label="多页抓取范围">
+        <option value="site">优先下一页，再跟随站内链接</option>
+        <option value="next">只跟随“下一页”</option>
+       </select><svg class="ico"><use href="#down"/></svg></label>
+       <span class="hint">含起始页</span>
+      </div>
+     </div>
+    </div>
+    <div class="setting contentRow">
+     <div class="label" id="saveLabel">保存内容</div>
+     <div>
+      <div class="segments" role="radiogroup" aria-labelledby="saveLabel">
+       <label><input type="radio" value="auto" name="mode" checked>
+         <span><svg class="ico"><use href="#smart"/></svg>智能归档</span></label>
+       <label><input type="radio" value="text" name="mode">
+         <span><svg class="ico"><use href="#type"/></svg>仅正文</span></label>
+       <label><input type="radio" value="images" name="mode">
+         <span><svg class="ico"><use href="#image"/></svg>仅图片</span></label>
+      </div>
+      <p class="hint" id="modeHint">保留正文和插图，图片较多时自动排成图库。</p>
+     </div>
+    </div>
+    <div class="setting">
+     <div class="label">保存位置</div>
+     <div class="destination">
+      <svg class="ico"><use href="#smallFolder"/></svg><span id="directory">~/Downloads/PageHarbor</span>
+      <button type="button" id="choose" class="secondary" aria-label="更改保存位置">更改…</button>
+     </div>
     </div>
    </div>
-   <div>
-    <label class="label" for="pages">抓取页数 <small>1 – 100</small></label>
-    <div class="input stepper">
-     <button type="button" class="icon-btn" id="less" aria-label="减少页数"><svg class="ico"><use href="#minus"/></svg></button>
-     <input id="pages" type="number" min="1" max="100" step="1" value="1" inputmode="numeric">
-     <button type="button" class="icon-btn" id="more" aria-label="增加页数"><svg class="ico"><use href="#plus"/></svg></button>
+  </div>
+  <footer>
+   <div class="wrap footbar">
+    <div class="export">
+     <div class="sheets" aria-hidden="true">
+      <span class="paper htmlPaper"><b>&lt;/&gt;</b></span>
+      <span class="paper mdPaper"><b>M↓</b></span>
+      <span class="photo"><svg viewBox="0 0 30 23"><rect width="30" height="23" rx="2" fill="#ADCCFF"/><circle cx="21" cy="7" r="3.2" fill="#FFF6CC"/><path d="M0 18 11 6l12 17H0Z" fill="#567FE3"/><path d="m10 23 13-11 7 7v4Z" fill="#203B9E"/></svg></span>
+     </div>
+     <div><strong id="formats">HTML、Markdown 和图片</strong><p class="hint">遵循网站抓取规则，跳过视频</p></div>
     </div>
+    <button type="submit" class="primary" id="start" disabled>开始归档 <kbd id="shortcut">⌘ ↵</kbd></button>
    </div>
-  </div>
-  <div class="scope">
-   <svg class="ico"><use href="#path"/></svg>
-   <span id="one">填 1 只保存当前页。多页时优先跟随“下一页”。</span>
-   <div id="multi" hidden>
-    <span>包含起始页，</span><label class="select"><select id="scope" aria-label="多页抓取范围">
-     <option value="site">优先下一页，再跟随站内链接</option><option value="next">只跟随“下一页”</option>
-    </select><svg class="ico"><use href="#down"/></svg></label>
-   </div>
-  </div>
-  <fieldset>
-   <legend class="label">保存内容</legend>
-   <div class="modes">
-    <label><input type="radio" value="auto" name="mode" checked>
-     <span class="choice"><svg class="ico"><use href="#smart"/></svg><span><strong>智能归档</strong><small>正文和图片，识别图库</small></span><i></i></span>
-    </label>
-    <label><input type="radio" value="text" name="mode">
-     <span class="choice"><svg class="ico"><use href="#file"/></svg><span><strong>仅正文</strong><small>保留文字、表格和链接</small></span><i></i></span>
-    </label>
-    <label><input type="radio" value="images" name="mode">
-     <span class="choice"><svg class="ico"><use href="#image"/></svg><span><strong>仅图片</strong><small>下载图片并生成图库</small></span><i></i></span>
-    </label>
-   </div>
-  </fieldset>
-  <div class="destination">
-   <div class="label">保存位置</div>
-   <div class="input folder"><svg class="ico"><use href="#folder"/></svg><span id="directory">下载 / PageHarbor</span>
-    <button type="button" class="plain" id="choose">更改位置</button></div>
-  </div>
-  <div id="formError" class="error" role="alert" hidden></div>
-  <div class="footer">
-   <small><svg class="ico"><use href="#shield"/></svg>仅保存允许归档的公开内容，跳过视频</small>
-   <button type="submit" class="primary" id="start" disabled><svg class="ico"><use href="#save"/></svg>开始归档</button>
-  </div>
+  </footer>
  </form>
- <section class="panel" id="activity" aria-live="polite" hidden>
-  <div class="statusTitle">
-   <span class="medal"><svg class="ico"><use href="#check" id="statusIcon"/></svg></span>
-   <div><h2 id="statusTitle"></h2><p id="message"></p></div>
+ <section id="activity" aria-live="polite" hidden>
+  <div class="content wrap">
+   <div class="statusTitle">
+    <span class="medal"><svg class="ico"><use href="#check" id="statusIcon"/></svg></span>
+    <div><h2 id="statusTitle"></h2><p id="message" class="hint"></p></div>
+   </div>
+   <div id="progress" class="track" role="progressbar" aria-label="归档进度"><div></div></div>
+   <div class="counts">
+    <div><b id="countPages">0</b><span>已保存页面</span></div>
+    <div><b id="countImages">0</b><span>独立图片</span></div>
+    <div><b id="countNotes">0</b><span>提示与跳过</span></div>
+   </div>
+   <section id="manual" hidden>
+    <p id="manualText"></p>
+    <button id="openViewer" class="secondary">打开网页</button>
+    <button id="resume" class="primary">读取当前页并继续</button>
+    <button id="skip" class="plain">跳过此页</button>
+   </section>
+   <div id="output" hidden>
+    <div class="destination"><svg class="ico"><use href="#smallFolder"/></svg><span id="location"></span></div>
+    <p class="hint">入口文件是 index.html。移动归档时，请保留整个文件夹。</p>
+   </div>
+   <details id="notes" hidden><summary>查看处理详情</summary><ul></ul></details>
+   <div id="taskError" class="error" role="alert" hidden></div>
   </div>
-  <div id="progress" class="track" role="progressbar" aria-label="归档进度"><div></div></div>
-  <div class="counts"><div><span>已保存页面</span><b id="countPages">0</b></div><div><span>独立图片</span><b id="countImages">0</b></div><div><span>提示与跳过</span><b id="countNotes">0</b></div></div>
-  <section id="manual" hidden>
-   <p id="manualText"></p>
-   <button id="openViewer" class="secondary">打开网页</button>
-   <button id="resume" class="primary">读取当前页并继续</button>
-   <button id="skip" class="plain">跳过此页</button>
-  </section>
-  <div id="output" hidden>
-   <div class="input folder"><svg class="ico"><use href="#folder"/></svg><span id="location"></span></div>
-   <p>打开 index.html 即可离线阅读。移动或分享时，请保留整个归档文件夹。</p>
-  </div>
-  <details id="notes" hidden><summary>查看处理详情</summary><ul></ul></details>
-  <div id="taskError" class="error" role="alert" hidden></div>
-  <div class="footer actions">
+  <footer><div class="wrap footbar actions">
    <button id="reset" class="plain">新建归档</button>
    <span></span>
    <button id="stop" class="secondary">停止归档</button>
    <button id="folderButton" class="secondary"><svg class="ico"><use href="#folder"/></svg>显示文件夹</button>
-   <button id="read" class="primary"><svg class="ico"><use href="#file"/></svg>打开文档</button>
-  </div>
+   <button id="read" class="primary">打开文档<svg class="ico"><use href="#arrow"/></svg></button>
+  </div></footer>
  </section>
 </main>
+<dialog id="library">
+ <div class="row"><h2>最近归档</h2><button id="closeLibrary" class="icon-btn" aria-label="关闭最近归档"><svg class="ico"><use href="#close"/></svg></button></div>
+ <p class="hint" id="libraryPath"></p>
+ <div class="filter"><svg class="ico"><use href="#search"/></svg><input type="text" id="filter" placeholder="搜索标题或域名" aria-label="搜索归档"></div>
+ <div id="items"></div>
+ <div id="libraryError" class="error" role="alert" hidden></div>
+</dialog>
 <dialog id="guide">
  <div class="row"><h2>使用说明</h2><button id="closeGuide" class="icon-btn" aria-label="关闭说明"><svg class="ico"><use href="#close"/></svg></button></div>
  <h3>01　输入网址与页数</h3>
- <p>填写你有权保存的公开网址。页数含起始页，最多尝试 100 页。多页可选“只跟随下一页”，遇到末页会提前结束。</p>
+ <p>填写你有权保存的公开网址。按 ⌘L 选中网址栏，按 ⌘↵ 开始归档。Windows 和 Linux 使用 Ctrl 替代 ⌘。页数含起始页，最多尝试 100 页。多页可选“只跟随下一页”，遇到末页会提前结束。</p>
  <h3>02　选择需要的内容</h3>
  <p>智能归档保留正文和图片，图片较多时会排成图库。仅正文跳过图片。仅图片优先查找高清图，按内容去重。视频、登录后内容和付费页面不适用。</p>
  <h3>03　检查位置，开始归档</h3>
- <p>每次都会建立独立文件夹，包含离线网页、Markdown 和来源清单。想存为 PDF，可在浏览器打开文档后选择“打印”并存储为 PDF。</p>
+ <p>“最近归档”可以搜索当前目录下最近的 30 个归档。每次保存都会建立独立文件夹，包含离线网页、Markdown 和来源清单。想存为 PDF，可在浏览器打开文档后选择“打印”并存储为 PDF。</p>
  <h3>遇到人机验证怎么办？</h3>
- <p>在独立窗口中手动完成，等正文显示后返回主窗口点击“读取当前页并继续”。如果网站不支持这个窗口，可跳过或停止。请勿输入账号密码。</p>
+ <p>点击“打开网页”，在独立窗口中手动完成，等正文显示后返回主窗口点击“读取当前页并继续”。如果网站不支持这个窗口，可跳过或停止。请勿输入账号密码。</p>
  <p class="notice">请遵守网站条款和版权要求。程序检查 robots.txt 和页面归档指令，每个主机的请求至少间隔 1 秒。若站点拒绝访问，请尊重其限制。</p>
 </dialog>
 <script>/*APP_CODE*/</script>

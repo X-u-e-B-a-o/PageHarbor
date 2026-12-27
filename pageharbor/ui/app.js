@@ -10,7 +10,7 @@
   let busy = false;
 
   function showError(text) {
-    const box = $('setup').hidden ? $('taskError') : $('formError');
+    const box = $('library').open ? $('libraryError') : $('setup').hidden ? $('taskError') : $('formError');
     box.hidden = !text;
     box.textContent = text || '';
   }
@@ -26,6 +26,7 @@
     $('one').hidden = n > 1;
     $('multi').hidden = n <= 1;
     $('clear').hidden = !$('url').value;
+    $('paste').hidden = !!$('url').value;
     $('formError').hidden = true;
   }
   function resetForm() {
@@ -33,6 +34,7 @@
     $('pages').value = 1;
     document.querySelector('[name=mode][value=auto]').checked = true;
     $('scope').value='site';
+    applyMode();
     updateInputs();
     $('url').focus();
   }
@@ -52,10 +54,6 @@
     $('setup').hidden = !initial;
     $('activity').hidden = initial;
     $('activity').dataset.state = state;
-    $('heading').textContent = initial ? '新建离线归档' : running ? '归档进度' : '归档结果';
-    $('subheading').textContent = initial ? '输入网页地址，把文字和图片保存到本地。'
-      : running ? '处理期间请保持窗口开启，可以随时停止。'
-      : data.hasOutput ? '文档已保存在本地，现在可以离线阅读。' : '调整网址或归档方式后，可以重新开始。';
     if (data.error) showError(data.error);
     if (initial) return;
     const headings = {
@@ -126,7 +124,7 @@
     const url = $('url').value.trim();
     const pages = Number($('pages').value);
     if (!url) {
-      showError('请在起始网址处粘贴需要保存的网页地址。');
+      showError('请先输入要保存的网页地址。');
       $('url').focus();return;
     }
     if (!Number.isInteger(pages) || pages < 1 || pages > 100) {
@@ -167,6 +165,103 @@
       $('url').value=text; updateInputs();
     }
   });
+const modeNotes = {
+    auto: ['保留正文和插图，图片较多时自动排成图库。', 'HTML、Markdown 和图片'],
+    text: ['保留正文、表格和链接，不下载图片。','HTML 和 Markdown'],
+    images: ['优先下载清晰大图，去重后生成可点击的图库。','图片和离线图库']
+  };
+  const mac = /mac/i.test(navigator.platform);
+  $('shortcut').textContent = mac ? '⌘ ↵' : 'Ctrl ↵';
+  function applyMode() {
+    const mode = document.querySelector('[name=mode]:checked').value;
+    const [hint, formats] = modeNotes[mode];
+    $('modeHint').textContent = hint;
+    $('formats').textContent = formats;
+    $('setup').dataset.mode = mode;
+  }
+  document.querySelectorAll('[name=mode]').forEach(el => el.onchange = applyMode);
+  function appearance(dark) {
+    document.documentElement.dataset.theme = dark ? 'dark':'light';
+    $('theme').querySelector('use').setAttribute('href', dark ? '#sun':'#moon');
+    $('theme').title = dark ? '切换浅色模式' : '切换深色模式';
+    $('theme').setAttribute('aria-label',$('theme').title);
+  }
+  appearance(matchMedia('(prefers-color-scheme: dark)').matches);
+  $('theme').onclick = ()=>appearance(document.documentElement.dataset.theme !== 'dark');
+  $('paste').onclick = async ()=>{
+    const response=await call('paste');
+    if(response?.url){
+      $('url').value=response.url;
+      updateInputs();
+    }
+    $('url').focus();
+  };
+  window.addEventListener('keydown',event=>{
+    if(document.querySelector('dialog[open]')) return;
+    if((mac ? event.metaKey : event.ctrlKey) && event.key==='Enter' && !$('setup').hidden) {
+      event.preventDefault();
+      if(!busy && ready) $('setup').requestSubmit();
+    }
+    if((mac ? event.metaKey : event.ctrlKey) && event.key.toLowerCase()==='l' && !$('setup').hidden) {
+      event.preventDefault();
+      $('url').focus();
+      $('url').select();
+    }
+  });
+  let recentItems = [];
+  function renderHistory() {
+    const query = $('filter').value.trim().toLowerCase();
+    const list = $('items');
+    list.replaceChildren();
+    const matching=recentItems.filter(item=>(item.title+' '+item.site).toLowerCase().includes(query));
+    if(!matching.length) {
+      const empty=document.createElement('p');
+      empty.className='empty';
+      empty.textContent = query ? '没有匹配的归档。' : '此位置还没有归档。完成第一次保存后，可以在这里重新打开。';
+      list.append(empty); return;
+    }
+    for(const item of matching) {
+      const row=document.createElement('div');
+      row.className='recent';
+      const open=document.createElement('button');
+      open.className='document';
+      const title=document.createElement('strong');
+      title.textContent=item.title;
+      const meta=document.createElement('span');
+      meta.className='hint';
+      meta.textContent=item.site+'  ·  '+item.pages+' 页  ·  '+item.images+' 张图  ·  '+item.date;
+      open.append(title,meta);
+      open.title='打开文档';
+      open.onclick=()=>call('historyRead',{id:item.id});
+      const folder=document.createElement('button');
+      folder.className='icon-btn';
+      folder.title='显示文件夹';
+      folder.setAttribute('aria-label','显示文件夹');
+      folder.append($('folderButton').querySelector('svg').cloneNode(true));
+      folder.onclick=()=>call('historyFolder',{id:item.id});
+      row.append(open,folder);list.append(row);
+    }
+  }
+  $('history').onclick=async()=>{
+    const result=await call('history');
+    if(!result?.items)return;
+    recentItems=result.items;
+    $('libraryError').hidden=true;
+    $('filter').value='';
+    $('libraryPath').textContent=$('directory').textContent+'  ·  最近 30 个归档';
+    renderHistory();
+    $('library').showModal();
+    $('filter').focus();
+  };
+  $('filter').oninput=renderHistory;
+  $('closeLibrary').onclick=()=>$('library').close();
+  $('library').addEventListener('close',()=>{recentItems=[];$('items').replaceChildren()});
+  $('library').addEventListener('click',event=>{
+    const rect=$('library').getBoundingClientRect();
+    if (event.target===$('library')&&(event.clientX<rect.left || event.clientX>rect.right ||
+       event.clientY<rect.top || event.clientY>rect.bottom)) $('library').close();
+  });
+  applyMode();
   function connect() {
     if (ready || !window.pywebview?.api?.dispatch) return;
     ready=true;

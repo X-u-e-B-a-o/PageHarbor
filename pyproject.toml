@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pageharbor"
-version = "1.0.0"
+version = "1.1.0"
 description = "A local-first desktop reader for saving public web pages and image galleries offline."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +16,7 @@ dependencies = [
   "markdownify>=1.2,<2",
   "pillow>=11.3,<14",
   "protego>=0.6,<1",
+  "pyperclip>=1.9,<2",
   "pywebview>=6.1,<7",
   "urllib3>=2.6.3,<3",
 ]

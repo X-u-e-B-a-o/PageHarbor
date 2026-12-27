@@ -51,6 +51,7 @@ def notices():
         "pillow",
         "protego",
         "certifi",
+        "pyperclip",
         "pywebview",
         "bottle",
         "typing_extensions",

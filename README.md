@@ -4,16 +4,26 @@
 <p align="center">Archive public web pages and image galleries as local HTML and Markdown.</p>
 <p align="center"><a href="https://github.com/X-u-e-B-a-o/PageHarbor/releases/latest">下载 Mac 版</a> · <a href="#从源码运行">从源码运行</a> · <a href="LICENSE">MIT License</a></p>
 
-![PageHarbor 中文桌面界面，包含网址、页数、保存内容和保存位置](docs/preview.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
+  <img src="docs/preview.png" alt="PageHarbor 桌面界面，支持粘贴网页地址、选择页数和保存内容">
+</picture>
 
 ## 快速开始
 
 1. 在 [Releases](https://github.com/X-u-e-B-a-o/PageHarbor/releases/latest) 下载文件名以 `macOS-arm64.zip` 结尾的压缩包。解压后打开 `PageHarbor.app`，适用于 Apple 芯片 Mac，无需另外安装 Python。
-2. 在 **起始网址** 粘贴你有权保存的公开网页。可以用 [Quotes to Scrape](https://quotes.toscrape.com/) 试抓 2 页，选择 **仅正文**。
+2. 在 **网页地址** 粘贴你有权保存的公开网址，也可以拖入链接或点 **粘贴**。可以用 [Quotes to Scrape](https://quotes.toscrape.com/) 试抓 2 页，选择 **仅正文**。
 3. **抓取页数** 包含起始页，填 1 只处理当前页。设置多页时，默认优先查找“下一页”，随后按发现顺序访问同一主机的其他链接。只想保存连续章节时，改选 **只跟随“下一页”**。
 4. 确认保存位置，点击 **开始归档**。完成后点击 **打开文档** 阅读，或点击 **显示文件夹** 查看文件。需要 PDF 时，可用浏览器的打印功能存为 PDF。
 
 预编译版使用本地临时签名，未经 Apple 公证。若系统阻止打开，可以审阅源码后按下方步骤运行。已在 Apple 芯片的 macOS 26.2 上试用。
+
+## 日常操作
+
+- **最近归档** 从当前保存位置列出最近的 30 个归档。输入标题或域名查找，点标题可离线打开，点文件夹图标可定位原文件。程序按需读取本地文件，不另建浏览记录数据库。
+- **深浅色** 启动时跟随系统，点击工具栏的月亮或太阳可切换当前窗口的外观。
+- **快捷键** 在 Mac 上按 `⌘L` 选中网址栏，按 `⌘↵` 开始归档。在 Windows 和 Linux 上用 `Ctrl` 替代 `⌘`。
+- **粘贴** 只在点击时读取剪贴板，不在后台监视剪贴板，也不会自动发起网络请求。
 
 ## 怎么选择保存模式
 
@@ -98,6 +108,7 @@ py -3.12 -m venv .venv
 | `pageharbor/extract.py` | 正文提取、图片候选、分页识别和 HTML 清理 |
 | `pageharbor/crawl.py` | 任务调度、同站链接、暂停、停止与去重 |
 | `pageharbor/archive.py` | 本地图片、阅读页面、Markdown 和来源清单 |
+| `pageharbor/library.py` | 读取与定位当前保存目录中的本地归档 |
 | `pageharbor/desktop.py` 和 `pageharbor/ui/` | 桌面窗口、中文交互和阅读样式 |
 
 ## 参与改进

@@ -11,10 +11,12 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import pyperclip
 import webview
 
 from .crawl import Job, Options
 from .extract import needs_verification
+from .library import item_path, recent
 from .network import MAX_PAGE, Reply, Skip, normalize
 
 UI = Path(__file__).with_name("ui")
@@ -41,7 +43,6 @@ def interface(key: str) -> str:
         read("index.html")
         .replace("/*APP_STYLE*/", read("app.css"))
         .replace("<!--BRAND-->", read("mark.svg"))
-        .replace("<!--HARBOR-->", read("harbor.svg"))
         .replace("/*APP_CODE*/", read("app.js").replace("__CAPABILITY__", key))
     )
 
@@ -63,6 +64,7 @@ class Desktop:
         self._key = secrets.token_hex(24)
         self._window = None
         self._directory = user_folder()
+        self._history: set[str] = set()
         self._folder: Path | None = None
         self._lock = threading.RLock()
         self._state = {"status": "idle"}
@@ -240,6 +242,14 @@ class Desktop:
                 with self._lock:
                     if self._state["status"] not in ACTIVE:
                         self._directory = Path(choice[0]).resolve()
+                        self._history.clear()
+        if action in ("historyRead", "historyFolder"):
+            name = data.get("id")
+            with self._lock:
+                if not isinstance(name, str) or name not in self._history:
+                    raise Skip("请刷新最近归档后重试。")
+                target = item_path(self._directory, name, action == "historyRead")
+            reveal(target)
         if action in ("read", "folder") and not active and self._folder:
             path = self._folder / "index.html" if action == "read" else self._folder
             if path.is_symlink() or self._folder.is_symlink() or not path.exists():
@@ -256,6 +266,25 @@ class Desktop:
         if not isinstance(token, str) or not hmac.compare_digest(token, self._key):
             return {"error": "无效的本地请求。"}
         try:
+            if action == "paste":
+                # The app never monitors the clipboard. Only return a URL on a button press.
+                try:
+                    raw = pyperclip.paste().strip()
+                    if not raw or any(ch.isspace() for ch in raw):
+                        raise Skip("invalid")
+                    normalize(raw)
+                except Exception as e:
+                    raise Skip("剪贴板里没有可用的网址，请直接粘贴到网址栏。") from e
+                return {**self._snapshot(), "url": raw}
+            if action == "history":
+                with self._lock:
+                    directory = self._directory
+                items = recent(directory)
+                with self._lock:
+                    if self._directory != directory:
+                        raise Skip("保存位置已更改，请重新打开最近归档。")
+                    self._history = {item["id"] for item in items}
+                return {**self._snapshot(), "items": items}
             if action != "state":
                 self._act(action, data)
             return self._snapshot()
@@ -273,10 +302,10 @@ def main():
         "PageHarbor",
         html=interface(desktop._key),
         js_api=desktop,
-        width=940,
-        height=752,
-        min_size=(710, 635),
-        background_color="#F6F8F6",
+        width=768,
+        height=574,
+        min_size=(620, 492),
+        background_color="#FFFFFF",
         text_select=True,
     )
     desktop._window.events.closed += desktop._cancel
