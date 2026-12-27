@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PageHarbor</title>
+<style>/*APP_STYLE*/</style>
+</head>
+<body>
+<svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4 2.3c-1 .65-1.6 1-1.6 2M12 17h.01"/></symbol>
+ <symbol id="link" viewBox="0 0 24 24"><path d="m10 14 4-4M8 11 5 14a3.6 3.6 0 1 0 5 5l3-3M11 8l3-3a3.6 3.6 0 1 1 5 5l-3 3"/></symbol>
+ <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+ <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+ <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+ <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+ <symbol id="smart" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+ <symbol id="file" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 13h8m-8 4h6"/></symbol>
+ <symbol id="image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9" r="1.5"/><path d="m3 17 4-4 4 4 5-6 5 5"/></symbol>
+ <symbol id="folder" viewBox="0 0 24 24"><path d="M2.5 7a2 2 0 0 1 2-2H10l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2.5 2.5 0 0 1-2.5-2.5ZM3 10h18"/></symbol>
+ <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 6-5 9-8 11-3-2-8-5-8-11V5zM8 12l3 3 5-6"/></symbol>
+ <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+ <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+ <symbol id="alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></symbol>
+ <symbol id="path" viewBox="0 0 24 24"><path d="M5 4v10a2 2 0 0 0 2 2h12m-4-4 4 4-4 4"/></symbol>
+</svg>
+<header><div class="wrap nav">
+ <div class="brand"><!--BRAND--><span>PageHarbor</span></div>
+ <button class="plain" id="how"><svg class="ico"><use href="#help"/></svg>使用说明</button>
+</div></header>
+<main class="wrap">
+ <section class="intro">
+   <div><h1 id="heading">新建离线归档</h1><p id="subheading">输入网页地址，把文字和图片保存到本地。</p></div>
+   <div class="scene"><!--HARBOR--></div>
+ </section>
+ <form class="panel" id="setup" novalidate>
+  <div class="first">
+   <div>
+    <label class="label" for="url">起始网址</label>
+    <div class="input" id="urlBox">
+     <svg class="ico"><use href="#link"/></svg>
+     <input id="url" type="text" inputmode="url" spellcheck="false" autocomplete="off" maxlength="8192" placeholder="粘贴网址，例如 https://example.com">
+     <button type="button" class="icon-btn" id="clear" aria-label="清空网址" hidden><svg class="ico"><use href="#close"/></svg></button>
+    </div>
+   </div>
+   <div>
+    <label class="label" for="pages">抓取页数 <small>1 – 100</small></label>
+    <div class="input stepper">
+     <button type="button" class="icon-btn" id="less" aria-label="减少页数"><svg class="ico"><use href="#minus"/></svg></button>
+     <input id="pages" type="number" min="1" max="100" step="1" value="1" inputmode="numeric">
+     <button type="button" class="icon-btn" id="more" aria-label="增加页数"><svg class="ico"><use href="#plus"/></svg></button>
+    </div>
+   </div>
+  </div>
+  <div class="scope">
+   <svg class="ico"><use href="#path"/></svg>
+   <span id="one">填 1 只保存当前页。多页时优先跟随“下一页”。</span>
+   <div id="multi" hidden>
+    <span>包含起始页，</span><label class="select"><select id="scope" aria-label="多页抓取范围">
+     <option value="site">优先下一页，再跟随站内链接</option><option value="next">只跟随“下一页”</option>
+    </select><svg class="ico"><use href="#down"/></svg></label>
+   </div>
+  </div>
+  <fieldset>
+   <legend class="label">保存内容</legend>
+   <div class="modes">
+    <label><input type="radio" value="auto" name="mode" checked>
+     <span class="choice"><svg class="ico"><use href="#smart"/></svg><span><strong>智能归档</strong><small>正文和图片，识别图库</small></span><i></i></span>
+    </label>
+    <label><input type="radio" value="text" name="mode">
+     <span class="choice"><svg class="ico"><use href="#file"/></svg><span><strong>仅正文</strong><small>保留文字、表格和链接</small></span><i></i></span>
+    </label>
+    <label><input type="radio" value="images" name="mode">
+     <span class="choice"><svg class="ico"><use href="#image"/></svg><span><strong>仅图片</strong><small>下载图片并生成图库</small></span><i></i></span>
+    </label>
+   </div>
+  </fieldset>
+  <div class="destination">
+   <div class="label">保存位置</div>
+   <div class="input folder"><svg class="ico"><use href="#folder"/></svg><span id="directory">下载 / PageHarbor</span>
+    <button type="button" class="plain" id="choose">更改位置</button></div>
+  </div>
+  <div id="formError" class="error" role="alert" hidden></div>
+  <div class="footer">
+   <small><svg class="ico"><use href="#shield"/></svg>仅保存允许归档的公开内容，跳过视频</small>
+   <button type="submit" class="primary" id="start" disabled><svg class="ico"><use href="#save"/></svg>开始归档</button>
+  </div>
+ </form>
+ <section class="panel" id="activity" aria-live="polite" hidden>
+  <div class="statusTitle">
+   <span class="medal"><svg class="ico"><use href="#check" id="statusIcon"/></svg></span>
+   <div><h2 id="statusTitle"></h2><p id="message"></p></div>
+  </div>
+  <div id="progress" class="track" role="progressbar" aria-label="归档进度"><div></div></div>
+  <div class="counts"><div><span>已保存页面</span><b id="countPages">0</b></div><div><span>独立图片</span><b id="countImages">0</b></div><div><span>提示与跳过</span><b id="countNotes">0</b></div></div>
+  <section id="manual" hidden>
+   <p id="manualText"></p>
+   <button id="openViewer" class="secondary">打开网页</button>
+   <button id="resume" class="primary">读取当前页并继续</button>
+   <button id="skip" class="plain">跳过此页</button>
+  </section>
+  <div id="output" hidden>
+   <div class="input folder"><svg class="ico"><use href="#folder"/></svg><span id="location"></span></div>
+   <p>打开 index.html 即可离线阅读。移动或分享时，请保留整个归档文件夹。</p>
+  </div>
+  <details id="notes" hidden><summary>查看处理详情</summary><ul></ul></details>
+  <div id="taskError" class="error" role="alert" hidden></div>
+  <div class="footer actions">
+   <button id="reset" class="plain">新建归档</button>
+   <span></span>
+   <button id="stop" class="secondary">停止归档</button>
+   <button id="folderButton" class="secondary"><svg class="ico"><use href="#folder"/></svg>显示文件夹</button>
+   <button id="read" class="primary"><svg class="ico"><use href="#file"/></svg>打开文档</button>
+  </div>
+ </section>
+</main>
+<dialog id="guide">
+ <div class="row"><h2>使用说明</h2><button id="closeGuide" class="icon-btn" aria-label="关闭说明"><svg class="ico"><use href="#close"/></svg></button></div>
+ <h3>01　输入网址与页数</h3>
+ <p>填写你有权保存的公开网址。页数含起始页，最多尝试 100 页。多页可选“只跟随下一页”，遇到末页会提前结束。</p>
+ <h3>02　选择需要的内容</h3>
+ <p>智能归档保留正文和图片，图片较多时会排成图库。仅正文跳过图片。仅图片优先查找高清图，按内容去重。视频、登录后内容和付费页面不适用。</p>
+ <h3>03　检查位置，开始归档</h3>
+ <p>每次都会建立独立文件夹，包含离线网页、Markdown 和来源清单。想存为 PDF，可在浏览器打开文档后选择“打印”并存储为 PDF。</p>
+ <h3>遇到人机验证怎么办？</h3>
+ <p>在独立窗口中手动完成，等正文显示后返回主窗口点击“读取当前页并继续”。如果网站不支持这个窗口，可跳过或停止。请勿输入账号密码。</p>
+ <p class="notice">请遵守网站条款和版权要求。程序检查 robots.txt 和页面归档指令，每个主机的请求至少间隔 1 秒。若站点拒绝访问，请尊重其限制。</p>
+</dialog>
+<script>/*APP_CODE*/</script>
+</body></html>

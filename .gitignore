@@ -1,0 +1,17 @@
+.DS_Store
+*.py[cod]
+__pycache__/
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+*.spec
+.ruff_cache/
+.pytest_cache/
+.env
+*.app/
+archives/
+*.log
+.idea/
+.vscode/
