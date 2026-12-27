@@ -13,8 +13,8 @@ def title_for(state):
     if state["status"] == "rendering":
         return "自动加载中…"
     if state["status"] == "manual":
-        return {"login": "返回目标页", "away": "返回目标页", "timeout": "重新载入"}.get(
-            state.get("reason"), "检查进度"
+        return {"away": "返回目标页", "timeout": "重新载入", "verify": "等待验证"}.get(
+            state.get("reason"), "等待网站确认"
         )
     if state["total"] == 1:
         return "保存当前页"
@@ -24,7 +24,10 @@ def title_for(state):
 def update(bar, state):
     if state.get("status") not in ("manual", "rendering", "preview"):
         return
-    bar.add_button.setEnabled_(state["status"] != "rendering")
+    bar.add_button.setEnabled_(
+        state["status"] == "preview"
+        or (state["status"] == "manual" and state.get("reason") in ("away", "timeout"))
+    )
     bar.add_button.setTitle_(title_for(state))
     if bar.multi:
         bar.finish_button.setEnabled_(state["pages"] > 0)
@@ -106,9 +109,12 @@ def attach(viewer, url, state, respond):
             return b
 
         bar.add_button = button(title_for(state), "savePage:", width - 132, 123)
-        bar.add_button.setKeyEquivalent_("s")
+        if bar.preview:
+            bar.add_button.setKeyEquivalent_("s")
         bar.add_button.setToolTip_(
-            "保存当前可见页面  ⌘S" if bar.preview else "登录后会自动继续，如仍在登录页可点此返回"
+            "保存当前可见页面  ⌘S"
+            if bar.preview
+            else "验证过程中不会重新载入，目标内容出现后自动继续"
         )
         if bar.multi:
             view.setAutoresizingMask_(A.NSViewWidthSizable)

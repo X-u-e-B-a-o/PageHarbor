@@ -36,9 +36,11 @@ MEDIA = re.compile(
 REDIRECTS = {301, 302, 303, 307, 308}
 
 
-AUTH_HOST = re.compile(r"(?:^|\.)(?:passport|oauth2?|signin|login|sso|qrlogin)(?:\.|$)", re.I)
+AUTH_HOST = re.compile(
+    r"(?:^|\.)(?:passport|oauth2?|signin|login|sso|qrlogin|identity|verify|idauth)(?:\.|$)", re.I
+)
 AUTH_PATH = re.compile(
-    r"(?:^|/)(?:passport|oauth2?|sign-?in|login|account-login|member-login|sso|qrlogin)(?:[./_-]|$)",
+    r"(?:^|/)(?:passport|oauth2?|sign-?in|login|account-login|member-login|sso|qrlogin|identity/verify|id-?verify|realname/verify)(?:[./_-]|$)",
     re.I,
 )
 

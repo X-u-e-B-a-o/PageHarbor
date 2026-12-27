@@ -1,4 +1,5 @@
 (() => {
+  if ((__PROBE__).kind !== "ready") return {blocked:true};
   const matchOffer = __PROJECT_OFFER__;
   const root = document.documentElement.cloneNode(true);
   const imgs = root.querySelectorAll("img");

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from threading import Event
 from urllib.parse import parse_qsl, urlsplit
 
@@ -14,7 +15,12 @@ from .network import MAX_PAGE, Skip, is_auth_url, normalize, same_site
 UI = Path(__file__).with_name("ui")
 PROBE = (UI / "probe.js").read_text(encoding="utf-8")
 OFFER = (UI / "offer.js").read_text(encoding="utf-8").strip()
-READ_PAGE = (UI / "snapshot.js").read_text(encoding="utf-8").replace("__PROJECT_OFFER__", OFFER)
+READ_PAGE = (
+    (UI / "snapshot.js")
+    .read_text(encoding="utf-8")
+    .replace("__PROJECT_OFFER__", OFFER)
+    .replace("__PROBE__", PROBE.strip())
+)
 
 
 class NeedsUser(Skip):
@@ -25,6 +31,8 @@ class RenderControl:
     def __init__(self):
         self.retry = Event()
         self.skip = Event()
+        self.selecting = Event()
+        self.imported: SimpleQueue = SimpleQueue()
 
 
 def is_target(address: str, expected: str) -> bool:
@@ -55,8 +63,8 @@ def snapshot(viewer, expected):
     if not is_target(before, expected):
         raise NeedsUser("请先回到目标页面。")
     current = viewer.evaluate_js(READ_PAGE)
-    if not isinstance(current, dict):
-        raise Skip("网页尚未就绪，未保存空白页。")
+    if not isinstance(current, dict) or current.get("blocked"):
+        raise NeedsUser("页面仍在跳转或需要网站确认。")
     address = normalize(viewer.get_current_url() or "")
     if address != before or normalize(current.get("address", "")) != address:
         raise NeedsUser("页面正在跳转。")
@@ -71,8 +79,11 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
     control = control or RenderControl()
     start = time.monotonic()
     last = first_content = stable_since = waiting = None
-    returned_once = False
-    landing_since = None
+    auth_since = None
+    auth_hops = 0
+    previous_host = ""
+    auth_seen = False
+    tick = getattr(viewer, "tick", None)
 
     def pending(kind, message):
         nonlocal waiting, first_content, last
@@ -82,66 +93,94 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
             pause(kind, message)
         waiting, first_content, last = kind, None, None
 
-    while not stop.wait(0.5 if waiting else 0.32):
-        if control.skip.is_set() or viewer.events.closed.is_set():
+    def login(host, now):
+        nonlocal auth_since, previous_host, auth_hops, auth_seen
+        auth_seen = True
+        if auth_since is None:
+            auth_since = now
+        if host != previous_host:
+            auth_hops += 1
+        previous_host = host
+        if auth_hops >= 3 or now - auth_since >= 25:
+            pending("login_loop", "网站仍停在登录或身份核验页，尚未返回目标内容。")
+        else:
+            pending("login", "正在等待网站确认。目标页出现后会自动继续。")
+
+    while not stop.wait(0.45 if waiting else 0.32):
+        if control.skip.is_set():
+            return None
+        try:
+            return control.imported.get_nowait()
+        except Empty:
+            pass
+        if tick:
+            tick()
+        if control.selecting.is_set():
+            continue
+        if viewer.events.closed.is_set():
             return None
         now = time.monotonic()
-        if control.retry.is_set():
-            control.retry.clear()
-            if waiting in ("login", "away", "timeout"):
-                viewer.load_url(expected)
-                viewer.show()
-                first_content = last = waiting = None
-                start = now
-                progress("已在当前窗口重新打开目标页，等待内容显示…")
-                continue
-            if waiting == "verify":
-                waiting = None
-                start = now
-                progress("正在确认验证后的页面…")
+        retry = control.retry.is_set()
+        control.retry.clear()
         if not waiting and first_content is None and now - start >= timeout:
-            pending("timeout", "网页加载较慢。可继续等待，或重新打开目标页。")
+            if auth_seen:
+                pending("callback", "正在等待网站返回可读取的目标内容。")
+            else:
+                pending("timeout", "网页加载较慢，仍在等待内容。")
         if not viewer.events.loaded.is_set():
             continue
         try:
             raw = viewer.get_current_url()
             if not raw or raw == "about:blank":
                 continue
+            if not raw.startswith(("https://", "http://")):
+                pending("away", "当前窗口没有显示目标网页，请检查浏览器。")
+                continue
             address = normalize(raw)
+            host = urlsplit(address).hostname
             if is_auth_url(address):
-                pending("login", "等待你在网站确认登录，返回后自动继续。")
+                login(host, now)
                 continue
+            previous_host = ""
             if not is_target(address, expected):
-                # A successful sign-in sometimes lands on the site's homepage.
-                # Do not archive that page or loop if the server redirects again.
-                if waiting == "login" and not returned_once and same_site(address, expected):
-                    if landing_since is None:
-                        landing_since = now
-                    elif now - landing_since >= 1.5:
-                        returned_once = True
-                        viewer.load_url(expected)
-                        first_content = last = waiting = None
-                        start = now
-                        progress("已回到目标网站，正在恢复原页面…")
+                # A same-site callback can itself be part of identity verification.
+                # Never navigate away automatically or replay an earlier click.
+                if retry and waiting == "away" and not auth_seen:
+                    viewer.load_url(expected)
+                    viewer.show()
+                    first_content = last = waiting = None
+                    start = now
+                    progress("正在重新打开目标页…")
                     continue
-                pending("away", "当前页不在目标网址。请返回目标页，已加入的内容会保留。")
+                if auth_seen:
+                    pending("callback", "网站已跳转，正在等待目标页。")
+                else:
+                    pending("away", "当前页与目标网址不同，未保存此页。")
                 continue
-            landing_since = None
             state = viewer.evaluate_js(PROBE)
         except Skip:
             raise
         except Exception:
             # A navigation can invalidate the document during evaluation.
-            last = None
+            last = first_content = None
             continue
         if not isinstance(state, dict):
+            last = first_content = None
             continue
         kind = state.get("kind")
         if kind == "verify":
-            pending("verify", "等待你在网站完成人机验证，正文出现后自动继续。")
+            auth_seen = True
+            pending("verify", "等待网站完成验证，目标内容出现后自动继续。")
             continue
         if kind == "login":
-            pending("login", "等待你在网站确认登录，返回后自动继续。")
+            login(host, now)
+            continue
+        if kind == "loading" and retry and waiting == "timeout" and not auth_seen:
+            viewer.load_url(expected)
+            viewer.show()
+            first_content = last = waiting = None
+            start = now
+            progress("正在重新载入网页…")
             continue
         if kind != "ready":
             last = first_content = None

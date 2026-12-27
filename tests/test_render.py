@@ -119,20 +119,48 @@ class Navigation(unittest.TestCase):
         self.assertEqual(browser.reads, [DONE])
         self.assertFalse(browser.loads)
 
-    def test_login_stuck_returns_in_same_view(self):
-        browser = Browser([LOGIN])
+    def test_retry_during_auth_never_restarts_login(self):
+        browser = Browser([LOGIN] * 60 + [DONE])
         self.assertEqual(
-            self.render(browser, on_pause=lambda _: self.control.retry.set()), (URL, PAGE)
+            self.render(browser, on_pause=lambda _: self.control.retry.set()), (DONE, PAGE)
         )
-        self.assertEqual(browser.loads, [URL])
-        self.assertEqual(browser.shown, 1)
-        self.assertEqual(browser.reads, [URL])
+        self.assertEqual(self.states, ["login", "login_loop"])
+        self.assertEqual(browser.reads, [DONE])
+        self.assertFalse(browser.loads)
+        self.assertNotIn(LOGIN, browser.probes)
 
-    def test_login_landing_restores_original_page_only_once(self):
-        browser = Browser([LOGIN, HOME])
-        self.assertEqual(self.render(browser), (URL, PAGE))
-        self.assertEqual(browser.loads, [URL])
-        self.assertEqual(browser.reads, [URL])
+    def test_two_login_hosts_and_same_site_identity_never_force_return(self):
+        first = "https://login.1688.com/confirm"
+        other = "https://login.taobao.com/check"
+        base = "https://www.1688.com/"
+        path = base + "identity/verify"
+        browser = Browser([first, other, first, other, path, base])
+        self.assertEqual(
+            self.render(browser, base, on_pause=lambda _: self.control.retry.set()), (base, PAGE)
+        )
+        self.assertEqual(self.states, ["login", "login_loop"])
+        self.assertEqual(set(browser.probes), {base})
+        self.assertEqual(browser.reads, [base])
+        self.assertFalse(browser.loads)
+
+    def test_unknown_callback_never_interrupts_identity_confirmation(self):
+        browser = Browser([LOGIN] + [HOME + "authorize"] * 12 + [HOME] * 7 + [DONE])
+        self.assertEqual(
+            self.render(browser, on_pause=lambda _: self.control.retry.set()), (DONE, PAGE)
+        )
+        self.assertEqual(self.states, ["login", "callback"])
+        self.assertFalse(browser.loads)
+        self.assertEqual(browser.reads, [DONE])
+
+    def test_loop_can_be_cancelled_without_reading_a_form(self):
+        browser = Browser([LOGIN])
+
+        def skip(key):
+            if key == "login_loop":
+                self.control.skip.set()
+
+        self.assertIsNone(self.render(browser, on_pause=skip))
+        self.assertFalse(browser.reads or browser.loads or browser.probes)
 
     def test_verification_recovers_without_reload(self):
         browser = Browser([URL])
@@ -152,9 +180,18 @@ class Navigation(unittest.TestCase):
         self.assertIsNone(self.render(browser))
         self.assertFalse(browser.reads)
 
-    def test_timeout_retry_uses_original_url(self):
+    def test_ready_after_timeout_does_not_need_a_second_request(self):
         browser = Browser([URL])
         browser.kinds = iter(["loading"] * 7)
+        self.assertEqual(
+            self.render(browser, on_pause=lambda _: self.control.retry.set(), timeout=2),
+            (URL, PAGE),
+        )
+        self.assertFalse(browser.loads)
+
+    def test_timeout_retry_uses_original_url(self):
+        browser = Browser([URL])
+        browser.kinds = iter(["loading"] * 10)
         self.assertEqual(
             self.render(browser, on_pause=lambda _: self.control.retry.set(), timeout=2),
             (URL, PAGE),
@@ -192,7 +229,12 @@ class Navigation(unittest.TestCase):
                 self.assertNotIn("password", doc)
 
     def test_error_and_login_pages_are_never_imported(self):
-        for response in ("<title>Sign in</title><input type=password>", "<punish-component>"):
+        for response in (
+            "<title>Sign in</title><input type=password>",
+            "<punish-component>",
+            "<h1>请确认继续用以下账号登录</h1>",
+            "<h1>验证身份</h1><label>证件号码</label>",
+        ):
             job = Job(Options(HOME), Path("."), manual=lambda *_, body=response: body)
             with self.assertRaises(Skip):
                 job._document(Reply(HOME, 200, {}, b'<div id="root"></div><script></script>'))

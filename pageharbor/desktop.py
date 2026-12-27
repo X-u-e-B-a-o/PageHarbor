@@ -15,11 +15,15 @@ from urllib.parse import urlsplit
 import pyperclip
 import webview
 
+from . import __version__
+from .catalog import is_1688
+from .chrome import ChromeUnavailable, ChromeView
 from .clip import PreviewBook
 from .crawl import Job, Options
 from .library import item_path, recent
 from .network import Skip, check_link, is_auth_url, normalize, resolve, same_site
-from .render import OFFER, RenderControl, wait_for_page
+from .render import OFFER, PROBE, RenderControl, wait_for_page
+from .saved import SavedPage, read_saved
 
 UI = Path(__file__).with_name("ui")
 ACTIVE = ("running", "rendering", "manual", "stopping", "preview")
@@ -61,6 +65,8 @@ class Desktop:
         self._stop = threading.Event()
         self._control = RenderControl()
         self._viewer = None
+        self._chrome: ChromeView | None = None
+        self._chrome_fallback = False
         self._pending = ""
         self._clip: PreviewBook | None = None
         self._directives: dict[str, tuple[int, set[str]]] = {}
@@ -72,7 +78,9 @@ class Desktop:
                 "directory": str(self._directory),
                 "hasOutput": self._folder is not None,
                 "location": str(self._folder) if self._folder else "",
-                "viewer": self._viewer is not None,
+                "viewer": self._viewer is not None or self._chrome is not None,
+                "browser": "chrome" if self._chrome is not None else "builtin",
+                "fallback": self._chrome_fallback,
             }
 
     def _report(self, progress):
@@ -80,15 +88,18 @@ class Desktop:
             if self._state["status"] == "running":
                 self._state.update(progress)
 
-    def _work(self, options):
+    def _work(self, options, saved=None):
         try:
             job = Job(options, self._directory, self._stop, self._report, self._render)
             try:
-                result = job.run()
+                result = job.run(saved)
             finally:
                 with self._lock:
                     viewer, self._viewer = self._viewer, None
+                    chrome, self._chrome = self._chrome, None
                     self._directives.clear()
+                if chrome:
+                    chrome.destroy()
                 if viewer:
                     viewer.destroy()
             self._finish(result)
@@ -134,15 +145,34 @@ class Desktop:
                 return None
             self._pending = url
             self._control = RenderControl()
+            external = is_1688(url) and not self._chrome_fallback
             self._state.update(
                 status="rendering",
                 reason="",
-                message="正在打开内置浏览器…",
+                message="正在打开独立 Chrome 窗口…" if external else "正在打开内置浏览器…",
                 domain=urlsplit(url).netloc,
             )
             viewer = self._viewer
+            chrome = self._chrome
         try:
-            if viewer is not None:
+            if external and (not chrome or chrome.events.closed.is_set()):
+                if chrome:
+                    chrome.destroy()
+                try:
+                    chrome = ChromeView()
+                except ChromeUnavailable:
+                    chrome = None
+                    self._chrome_fallback = True
+                    self._render_status("", "无法启动 Chrome，正在打开内置浏览器…")
+                with self._lock:
+                    self._chrome = chrome
+            if self._stop.is_set() or self._control.skip.is_set():
+                return None
+            if chrome is not None:
+                viewer = chrome
+                self._render_status("", "已打开本次任务的独立 Chrome 窗口，正在加载…")
+                viewer.load_url(url)
+            elif viewer is not None:
                 # Do not create a second private window when moving to the next page.
                 viewer.load_url(url)
                 viewer.show()
@@ -166,6 +196,17 @@ class Desktop:
             address, html = data
             with self._lock:
                 code, rules = self._directives.get(address, (200, set()))
+            if chrome:
+                code, rules = chrome.policy()
+            if isinstance(html, SavedPage):
+                if rules.intersection({"none", "noarchive"}):
+                    raise Skip("页面声明不允许归档，未保存。")
+                if "noimageindex" in rules:
+                    for picture in html.document.pictures:
+                        picture.node.decompose()
+                    html.document.pictures.clear()
+                    html.document.images_allowed = False
+                return html
             if code >= 400:
                 raise Skip(f"浏览器返回 HTTP {code}，未保存错误页。")
             if rules.intersection({"none", "noarchive"}):
@@ -252,8 +293,7 @@ class Desktop:
         address = normalize(current)
         check_link(address)
         if is_auth_url(address):
-            viewer.load_url(expected)
-            raise Skip("已在同一窗口返回目标页，等内容显示后即可保存。")
+            raise Skip("当前仍是登录或核验页，请等待网站返回目标内容。")
         if not same_site(address, expected):
             raise Skip("域名已变化。如需保存，请核对新网址并在地址栏点“前往”。")
         with self._lock:
@@ -265,7 +305,9 @@ class Desktop:
         mode = "text" if "noimageindex" in directives else book.options.mode
         script = (UI / "clip.js").read_text(encoding="utf-8")
         snapshot = viewer.evaluate_js(
-            script.replace("__IMAGE_MODE__", mode).replace("__PROJECT_OFFER__", OFFER)
+            script.replace("__IMAGE_MODE__", mode)
+            .replace("__PROJECT_OFFER__", OFFER)
+            .replace("__PROBE__", PROBE.strip())
         )
         with self._lock:
             if self._viewer is not viewer or book is not self._clip or self._pending != expected:
@@ -297,6 +339,11 @@ class Desktop:
             if state not in ("rendering", "manual", "preview"):
                 return
             url = self._pending
+            if self._chrome is not None:
+                self._chrome.show()
+                return
+            if is_1688(url) and not self._chrome_fallback and state != "preview":
+                return
             existing = self._viewer
         if existing is not None:
             existing.show()
@@ -363,7 +410,7 @@ class Desktop:
                 return
             if skip:
                 self._control.skip.set()
-            else:
+            elif self._state.get("reason") in ("away", "timeout"):
                 self._control.retry.set()
 
     def _cancel(self):
@@ -385,7 +432,65 @@ class Desktop:
         if viewer:
             viewer.destroy()
 
+    def _import_file(self, data):
+        with self._lock:
+            status = self._state["status"]
+            if status not in ("idle", "manual"):
+                return
+            during = status == "manual"
+            expected = self._pending if during else ""
+            mode = self._state["mode"] if during else data.get("mode", "auto")
+            if mode not in ("auto", "text", "images"):
+                raise Skip("请选择有效的保存方式。")
+            control = self._control
+            if control.selecting.is_set():
+                return
+            control.selecting.set()
+        try:
+            choice = self._window.create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=not during,
+                file_types=("网页文件 (*.html;*.htm;*.webarchive;*.mhtml;*.mht)",),
+            )
+            if not choice:
+                return
+            if len(choice) > (1 if during else 100):
+                raise Skip("等待中可导入当前页，首页最多可同时导入 100 个文件。")
+            saved = read_saved(Path(choice[0]), mode, expected)
+            saved.additional = tuple(Path(name) for name in choice[1:])
+            with self._lock:
+                if self._control is not control or self._state["status"] != status:
+                    raise Skip("当前任务已变化，未导入文件。")
+                if during:
+                    if not expected or self._pending != expected:
+                        raise Skip("目标页已变化，未导入文件。")
+                    control.imported.put((expected, saved))
+                else:
+                    self._start(Options(saved.document.url, len(choice), mode, "next"), saved)
+        finally:
+            control.selecting.clear()
+
+    def _start(self, options, saved=None):
+        self._stop = threading.Event()
+        self._chrome_fallback = False
+        self._control = RenderControl()
+        self._state = {
+            "status": "running",
+            "pages": 0,
+            "images": 0,
+            "total": options.pages,
+            "mode": options.mode,
+            "attempts": 0,
+            "skipped": 0,
+            "message": "正在整理网页文件…" if saved else "正在准备归档…",
+        }
+        self._folder = None
+        threading.Thread(target=self._work, args=(options, saved), daemon=True).start()
+
     def _act(self, action, data):
+        if action == "import_file":
+            self._import_file(data)
+            return
         with self._lock:
             active = self._state["status"] in ACTIVE
             if action == "start" and not active:
@@ -396,19 +501,7 @@ class Desktop:
                     data.get("scope"),
                     data.get("respectRobots", False),
                 )
-                self._stop = threading.Event()
-                self._control = RenderControl()
-                self._state = {
-                    "status": "running",
-                    "pages": 0,
-                    "images": 0,
-                    "total": options.pages,
-                    "message": "正在准备归档…",
-                    "attempts": 0,
-                    "skipped": 0,
-                }
-                self._folder = None
-                threading.Thread(target=self._work, args=(options,), daemon=True).start()
+                self._start(options)
                 return
             if action == "reset" and not active:
                 self._state = {"status": "idle"}
@@ -488,7 +581,7 @@ def main():
     webview.settings["ALLOW_DOWNLOADS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
     desktop._window = webview.create_window(
-        "PageHarbor",
+        f"PageHarbor {__version__}",
         html=interface(desktop._key),
         js_api=desktop,
         width=768,

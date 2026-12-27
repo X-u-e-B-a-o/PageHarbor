@@ -38,11 +38,12 @@ from .network import (
     normalize,
     same_site,
 )
+from .saved import SavedPage, read_saved
 
 MAX_IMAGES = 500
 IMAGE_WORKERS = 8
 Reporter = Callable[[dict], None]
-Manual = Callable[[str, str], str | None]
+Manual = Callable[[str, str], str | SavedPage | None]
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ class Job:
         client: Client | None = None,
     ):
         self.options = options
+        self.saved: SavedPage | None = None
         self.report = report
         self.manual = manual
         self.stop = stop or Event()
@@ -125,11 +127,13 @@ class Job:
             }
         )
 
-    def _manual(self, reply: Reply, reason: str) -> str:
+    def _manual(self, reply: Reply, reason: str) -> str | SavedPage:
         if not self.manual:
             raise Skip(reason + "，请在桌面窗口手动处理。")
         html = self.manual(reply.url, reason)
         self.client.checkpoint()
+        if isinstance(html, SavedPage):
+            return html
         if not html:
             raise Skip("未读取浏览器页面，已跳过。")
         # Import only the page the user is looking at. No cookies or tokens are
@@ -143,6 +147,8 @@ class Job:
     def _document(self, reply: Reply) -> Document:
         if is_auth_url(reply.url):
             raise Skip("请使用要保存的网页地址，登录页本身不能归档。")
+        if self.saved:
+            return self.saved.document
         html = decode(reply)
         if needs_verification(reply, html):
             html = self._manual(reply, "网站需要人工验证")
@@ -155,12 +161,17 @@ class Job:
             if not needs_rendering(doc, html):
                 return doc
             html = self._manual(reply, "页面需要浏览器加载")
+        if isinstance(html, SavedPage):
+            self.saved = html
+            return html.document
         return extract(reply, html, self.options.mode)
 
     def _download(self, src: str) -> tuple[bytes, str]:
         self.client.checkpoint()
         if src.startswith("data:"):
             return embedded_image(src), "data:inline"
+        if self.saved:
+            raise Skip("仅使用网页文件中已有的图片。")
         reply = self.client.fetch(src, "image")
         return reply.data, reply.url
 
@@ -202,7 +213,8 @@ class Job:
             # Small look-ahead limits memory. Only this thread assigns filenames,
             # updates the archive and mutates the DOM, always in document order.
             ahead = 0
-            self.progress(f"准备并发下载 · 共 {len(pictures)} 个图片位置", 0.28)
+            operation = "正在整理本地图片" if self.saved else "准备并发下载"
+            self.progress(f"{operation} · 共 {len(pictures)} 个图片位置", 0.28)
             for i, pic in enumerate(pictures, 1):
                 self.client.checkpoint()
                 if len(self.archive.assets) >= MAX_IMAGES:
@@ -248,6 +260,10 @@ class Job:
             )
             return [], []
         doc = self._document(reply)
+        if self.saved and self.saved.missing:
+            self.archive.note(
+                doc.url, f"文件中有 {self.saved.missing} 个图片位置缺少资源，未联网补取。"
+            )
         signature = hashlib.sha256(doc.text.encode())
         for pic in doc.pictures:
             signature.update(pic.sources[0].encode())
@@ -290,7 +306,20 @@ class Job:
             raise Skip("页面自动跳转次数过多。")
         return reply
 
-    def run(self) -> Result:
+    def _append_saved(self, paths):
+        for index, path in enumerate(paths, 2):
+            self.client.checkpoint()
+            self.attempts += 1
+            self.progress(f"正在整理第 {index} 个网页文件")
+            try:
+                self.saved = read_saved(path, self.options.mode)
+                url = self.saved.document.url
+                self._page(Reply(url, 200, {}, b""), url)
+            except Skip as exc:
+                self.archive.note(self.site, f"第 {index} 个文件未导入。{exc}")
+
+    def run(self, saved: SavedPage | None = None) -> Result:
+        self.saved = saved
         queue = deque([self.options.url])
         seen: set[str] = set()
         queued: set[str] = {link_key(self.options.url)}
@@ -315,7 +344,7 @@ class Job:
                     f"正在读取第 {len(self.archive.entries) + 1} 页 · {urlsplit(url).netloc}"
                 )
                 try:
-                    reply = self._fetch_page(url)
+                    reply = Reply(url, 200, {}, b"") if self.saved else self._fetch_page(url)
                     if not self.site:
                         self.site = reply.url
                     final = link_key(reply.url)
@@ -323,9 +352,15 @@ class Job:
                         raise Skip("跳转至已处理的页面。")
                     seen.add(final)
                     priority, links = self._page(reply, url)
+                    if self.saved:
+                        queue.clear()
+                        self._append_saved(self.saved.additional)
+                        break
                 except Skip as e:
                     restricted = self.attempts == 1 and isinstance(e, RobotsDenied)
                     self.archive.note(url, str(e))
+                    if self.saved:
+                        break
                     continue
                 if self.options.scope == "site":
                     for link in links:
@@ -357,7 +392,11 @@ class Job:
                     self.archive.notes[0]["reason"] if self.archive.notes else "没有可归档的内容。"
                 )
         elif not message:
-            if pages < self.options.pages:
+            if self.saved:
+                message = f"已从本地文件整理 {pages} 页，未联网补图或翻页。"
+                if pages < self.options.pages:
+                    status = "partial"
+            elif pages < self.options.pages:
                 reason = "已达到候选链接上限" if queue else "没有更多可跟随的链接"
                 message = f"{reason}，已保存 {pages} / {self.options.pages} 页。"
             else:

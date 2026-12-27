@@ -97,6 +97,13 @@ def needs_verification(reply: Reply, html: str) -> bool:
 
 
 def looks_like_login(html: str) -> bool:
+    sample = html[:120000]
+    if re.search(r"请确认继续用以下账号登录|请输入实名认证时的证件|为确认是你本人操作", sample):
+        return True
+    if re.search(r"证件验证|验证身份", sample) and re.search(
+        r"证件号码|其他验证方式|身份证号码", sample
+    ):
+        return True
     return bool(
         re.search(
             r"<title[^>]*>\s*(?:用户登录|会员登录|登录(?:\s*[-－|_]|</title>)|sign in\b|log in\b)",

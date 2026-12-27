@@ -58,7 +58,7 @@
     if (data.error) showError(data.error);
     if (initial) return;
     const headings = {
-      running:'正在归档', rendering:'正在加载动态网页', manual:({login:'等待登录确认',verify:'需要人工验证',away:'等待回到目标页',timeout:'网页仍在加载'})[data.reason] || '等待网页就绪', stopping:'正在停止', cancelled:'已停止',
+      running:'正在归档', rendering:'正在加载动态网页', manual:({login:'等待网站确认',login_loop:'网站仍在要求登录',callback:'等待网站跳回目标页',verify:'需要人工验证',away:'等待回到目标页',timeout:'网页仍在加载'})[data.reason] || '等待网页就绪', stopping:'正在停止', cancelled:'已停止',
       restricted:'已按所选抓取规则停止', preview:data.total > 1 ? '逐页预览' : '确认后保存这一页',
       error:'暂时无法归档', partial:'已保存可用内容', done:'归档完成'
     };
@@ -104,18 +104,26 @@
     $('progress').setAttribute('aria-valuenow', progress);
     $('manual').hidden = state !== 'manual' && state !== 'rendering';
     if (!$('manual').hidden) {
+      const engine = data.browser === 'chrome' ? '独立 Chrome 窗口' : '内置窗口';
+      const notice = data.fallback ? '未能启动 Chrome，已用内置窗口。' : '';
       const instructions = {
-        login: '请在网站自己的窗口确认登录。若完成后仍停在中转页，点“返回目标页”，会在同一窗口返回 ' + data.domain + '。',
-        verify: '请在网页上手动完成验证。无需再点继续，目标内容出现后会自动保存。',
-        away: '当前显示的是其他页面。请在确认登录后返回 ' + data.domain + '，程序不会保存登录页面。',
+        login: '请核对网站域名。如页面提供扫码登录，可用官方 App 确认。无需点击返回，程序会等待 ' + data.domain + ' 出现。',
+        login_loop: '无需反复点“快速进入”。若网站仍要求身份核验，可换用下方的网页文件导入。',
+        callback: '请等网站跳回 ' + data.domain + '。若已进入其他页面，可在同一窗口打开原网址。',
+        verify: '请在网站上自行完成验证。目标内容出现时自动继续。',
+        away: '当前窗口显示其他页面，只有 ' + data.domain + ' 的原目标内容会被保存。',
         timeout: '可以等待页面继续加载，或选择重新载入。'
       };
-      $('manualText').textContent = instructions[data.reason] ||
-        '正在等待 ' + data.domain + ' 的文字和图片稳定。完成后自动保存，无需点击。';
-      $('openViewer').textContent = data.viewer ? '查看网页' : '打开网页';
-      $('resume').hidden = state === 'rendering' || data.reason === 'verify';
+      $('manualText').textContent = notice + (instructions[data.reason] ||
+        '正在等待 ' + data.domain + ' 的文字和图片稳定。完成后自动保存，无需点击。');
+      $('openViewer').textContent = data.viewer ? '查看' + engine : '正在打开…';
+      $('openViewer').disabled = !data.viewer;
+      $('resume').hidden = state !== 'manual' || !['timeout','away'].includes(data.reason);
       $('resume').textContent = data.reason === 'timeout' ? '重新载入' : '返回目标页';
       $('resume').disabled = !data.viewer;
+      $('importWaiting').hidden = $('saveHint').hidden = state !== 'manual';
+      $('saveHint').textContent = '常用浏览器里能看到内容？按 ' + (mac ? '⌘S' : 'Ctrl+S') +
+        ' 保存完整网页，再导入。仅整理此页，保留已存页面，不再翻页。';
     }
     $('output').hidden = !data.hasOutput;
     if (data.hasOutput) showPath('location',data.location);
@@ -174,6 +182,9 @@
     await call(action, {url,pages,respectRobots:$('respectRobots').checked,mode:document.querySelector('input[name=mode]:checked').value,scope:$('scope').value});
     $('start').disabled = $('preview').disabled = $('fallback').disabled = false;
   }
+  $('importLocal').onclick = $('importWaiting').onclick = () => call('import_file', {
+    mode:document.querySelector('input[name=mode]:checked').value
+  });
   $('setup').addEventListener('submit',event=>{event.preventDefault();begin('start');});
   $('preview').onclick = $('fallback').onclick = ()=>begin('preview');
   for (const [id,delta] of [['less',-1],['more',1]]) {
@@ -319,7 +330,7 @@ const modeNotes = {
   function connect() {
     if (ready || !window.pywebview?.api?.dispatch) return;
     ready=true;
-    $('start').disabled = $('preview').disabled = false;
+    $('start').disabled = $('preview').disabled = $('importLocal').disabled = false;
     call('state');
   }
   updateInputs();

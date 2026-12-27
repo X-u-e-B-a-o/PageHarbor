@@ -12,6 +12,8 @@
     .filter(el => ['robots','pageharbor'].includes(el.name.toLowerCase()))
     .map(el => el.content).join(',').toLowerCase().split(/[\s,]+/);
   let denied = '';
+  const state = (__PROBE__).kind;
+  if (state === "login" || state === "verify") return {denied:state};
   if (!document.body || document.readyState === 'loading') denied = 'wait';
   else if (document.querySelector('input[type=password]') &&
            Array.from(document.querySelectorAll('input[type=password]')).some(shown)) denied = 'login';

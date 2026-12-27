@@ -58,7 +58,10 @@ kbd{font:500 13px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;color:#ffffffd
 .address{padding-top:clamp(21px,4.7vh,32px);padding-bottom:clamp(6px,1.7vh,14px)}
 .label{font-size:14px;font-weight:585;line-height:21px;color:var(--ink)}
 .addressHead,.rule{display:flex;align-items:center}
-.addressHead{justify-content:space-between;margin-bottom:10px}
+.addressHead{gap:14px;margin-bottom:10px}
+.addressHead .rule{margin-left:auto}
+#importLocal{color:var(--blueink);font-size:12px;font-weight:500;padding:0 0 0 14px;border-left:1px solid var(--line);line-height:15px}
+#importLocal:hover{text-decoration:underline}
 .rule{gap:6px;color:var(--sub);cursor:pointer;font-size:12px}
 .rule input{margin:0;width:14px;height:14px;accent-color:var(--accent);cursor:pointer}
 .rule input:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
@@ -138,7 +141,8 @@ h2{font-size:20px;line-height:1.35;font-weight:650;letter-spacing:-.45px}
 #clipHint{max-width:580px}
 #activity[data-state=restricted] .medal{background:var(--warnbg);color:var(--warn)}
 #output p{margin:7px 0 0}
-#manual p{color:var(--sub);font-size:14px;margin-bottom:15px}
+#manual p{color:var(--sub);font-size:14px;margin-bottom:13px;line-height:1.55}
+#manual #saveHint{margin:12px 0 0;color:var(--muted);font-size:12px}
 #manual button{margin-right:6px;font-size:13px;height:34px}
 details{margin-top:16px;color:var(--sub);font-size:13px}
 summary{color:var(--blueink);font-weight:530}
