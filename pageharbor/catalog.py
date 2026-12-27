@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 from bs4 import Tag
 
-from .network import MEDIA, Skip, normalize
+from .network import MEDIA, Skip, is_auth_url, normalize
 
 OFFER = re.compile(r"^/offer/([1-9]\d{5,18})(?:\.html?)?/?$", re.I)
 PRODUCT = re.compile(r"/(?:offers?|products?|goods|items?|dp|sku|shop/products|p)/[^/]+", re.I)
@@ -17,7 +17,7 @@ ACTION = re.compile(
     r"|[?&](?:action=(?:delete|remove|logout|unsubscribe)|add-to-cart=)",
     re.I,
 )
-TRACKING = re.compile(r"^(?:utm_\w+|spm|traceId|fbclid|gclid|_t|scm|trackId)=", re.I)
+TRACKING = re.compile(r"^(?:utm_\w+|spm|traceId|tracelog|fbclid|gclid|_t|scm|trackId)=", re.I)
 PRIVATE = re.compile(
     r"^(?:code|token|.*_token|session_?id|password|authorization|ticket|authcode)=", re.I
 )
@@ -113,7 +113,7 @@ def _separate_images(node: Tag) -> bool:
     return len(possible) >= 7 or sum(not _badge(child) for child in possible) > 1
 
 
-def _card(image: Tag) -> Tag | None:
+def product_card(image: Tag) -> Tag | None:
     """Never borrow a price, product number or title from a neighbouring card."""
     node = image.parent
     best = None
@@ -189,7 +189,7 @@ def picture_info(image: Tag, base: str, caption: str = "") -> dict:
         return result
     if title := clean_text(image.get("data-ph-title", "")):
         result["title"] = title
-    card = _card(image)
+    card = product_card(image)
     if card:
         body = card.get_text(" ", strip=True)
         label = result.get("title") or _title(card, clean_text(caption))
@@ -242,3 +242,106 @@ def picture_info(image: Tag, base: str, caption: str = "") -> dict:
             if _separate_images(node):
                 break
     return result
+
+
+CATALOG_HOSTS = {"www.1688.com", "1688.com", "s.1688.com"}
+RESERVED = {
+    "www",
+    "s",
+    "detail",
+    "work",
+    "trade",
+    "order",
+    "cart",
+    "pay",
+    "member",
+    "account",
+    "user",
+    "passport",
+    "login",
+    "buy",
+    "sell",
+    "my",
+    "air",
+    "sale",
+    "global",
+    "pages-fast",
+    "help",
+    "service",
+    "auth",
+    "oauth",
+    "secure",
+    "admin",
+    "payment",
+    "security",
+    "credit",
+    "i",
+    "m",
+    "qr",
+    "cashier",
+    "register",
+    "mind",
+    "profile",
+    "buyer",
+    "seller",
+    "wallet",
+}
+
+
+def marketplace(url: str) -> bool:
+    return urlsplit(url).hostname in CATALOG_HOSTS
+
+
+def catalog_target(url: str, label="", classes="") -> str:
+    """Validate an individual item or store URL. This is not a general subdomain rule."""
+    if not url or is_auth_url(url):
+        return ""
+    p = urlsplit(url)
+    if p.scheme not in ("http", "https") or p.username is not None or p.port or p.query:
+        return ""
+    host = p.hostname or ""
+    if host == "detail.1688.com":
+        if m := OFFER.fullmatch(p.path):
+            return offer_url(m[1])
+        return ""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,46}\.1688\.com", host):
+        return ""
+    if host.split(".")[0] in RESERVED or p.path not in ("/", "/page/index.htm", "/page/index.html"):
+        return ""
+    if not shop_link(url, label, classes):
+        return ""
+    return f"https://{host}/"
+
+
+def catalog_links(root: Tag, base: str) -> list[str]:
+    """Only links declared on the original 1688 index can expand a task's scope."""
+    if not marketplace(base):
+        return []
+    offers, shops, denied = {}, {}, set()
+    for node in root.select("a[href], [data-ph-offer-id], [data-offer-id], [data-offerid]")[:3000]:
+        anchor = node if node.name == "a" else node.find_parent("a", href=True)
+        blocked = bool(
+            anchor
+            and ("nofollow" in str(anchor.get("rel", "")).lower() or anchor.has_attr("download"))
+        )
+        targets = []
+        if node.name == "a":
+            url = public_link(node["href"], base)
+            if url:
+                target = catalog_target(
+                    url, clean_text(node.get_text(" ", strip=True)), _class(node)
+                )
+                if target:
+                    targets.append(target)
+        for attr in ("data-ph-offer-id", "data-offer-id", "data-offerid"):
+            value = node.get(attr, "")
+            if re.fullmatch(r"[1-9]\d{5,18}", value):
+                targets.append(offer_url(value))
+        for target in targets:
+            if blocked:
+                denied.add(target)
+            elif urlsplit(target).hostname == "detail.1688.com":
+                offers[target] = None
+            else:
+                shops[target] = None
+    return [u for u in (*offers, *shops) if u not in denied][:500]

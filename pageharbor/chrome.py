@@ -1,4 +1,4 @@
-"""An isolated, visible Chrome session. All browser calls run on the job thread."""
+"""A private browser. Automatic rendering is headless and never requests focus."""
 
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ class ChromeUnavailable(Exception):
 class ChromeView:
     """A new, non-persistent context for exactly one job, with no desktop bridge."""
 
-    def __init__(self):
+    def __init__(self, *, headless: bool = True):
+        self.headless = headless
         self.events = SimpleNamespace(loaded=Event(), closed=Event())
         self.focus = Event()
         self._driver = self._browser = self._context = None
@@ -32,10 +33,13 @@ class ChromeView:
 
             self._driver = sync_playwright().start()
             self._browser = self._driver.chromium.launch(
-                channel="chrome", headless=False, chromium_sandbox=True, timeout=12000
+                channel="chrome", headless=headless, chromium_sandbox=True, timeout=12000
             )
             self._browser.on("disconnected", lambda _: self.events.closed.set())
-            self._context = self._browser.new_context(no_viewport=True, accept_downloads=False)
+            size = (
+                {"viewport": {"width": 1360, "height": 900}} if headless else {"no_viewport": True}
+            )
+            self._context = self._browser.new_context(**size, accept_downloads=False)
             self._context.on("page", self._track)
             self._context.on("response", self._response)
             self._main = self._context.new_page()
@@ -132,14 +136,15 @@ class ChromeView:
             except Skip:
                 continue
         self.events.loaded.set()
-        if self.focus.is_set():
+        if not self.headless and self.focus.is_set():
             self.focus.clear()
             with suppress(Exception):
                 self._selected.bring_to_front()
 
     def show(self):
         # The desktop UI may call this from another thread.
-        self.focus.set()
+        if not self.headless:
+            self.focus.set()
 
     def get_current_url(self):
         if self._selected and not self._selected.is_closed():

@@ -76,6 +76,18 @@ class Entry:
     images: list[tuple[str, str]]
     aliases: list[str] = field(default_factory=list)
     references: list[dict] = field(default_factory=list)
+    kind: str = "page"
+    batch: int = 0
+    items: int = 0
+
+    @property
+    def display_title(self):
+        if not self.batch or not self.items:
+            return self.title
+        suffix = f" · 第 {self.batch} 批"
+        name = self.title.removesuffix(suffix)
+        count = f"{self.items} 条" if self.batch == 1 else f"新增 {self.items} 条"
+        return f"第 {self.batch} 批 · {count} · {name}"
 
 
 class SafeMarkdown(MarkdownConverter):
@@ -106,6 +118,8 @@ class Archive:
         self.assets: dict[str, dict] = {}
         self.notes: list[dict[str, str]] = []
         self.created = False
+        self.scope = "preview"
+        self.requested_pages: int | None = None
 
     def prepare(self):
         if self.created:
@@ -192,7 +206,7 @@ class Archive:
                 if body
                 else ""
             )
-        heading = escape(entry.title)
+        heading = escape(entry.display_title)
         page = (
             f'<article class="page" id="page-{n}"><header><span>{n:02d} &nbsp;/&nbsp; '
             f'{len(self.entries):02d}</span><a href="#top">返回目录 ↑</a></header>'
@@ -200,7 +214,7 @@ class Archive:
             f'href="{escape(entry.url)}">{escape(entry.url)}</a>'
             f'<div class="body">{body}</div></article>'
         )
-        md = f"\n## {n:02d} · {md_text(entry.title)}\n\n[来源](<{entry.url}>)\n\n"
+        md = f"\n## {n:02d} · {md_text(entry.display_title)}\n\n[来源](<{entry.url}>)\n\n"
         if rows:
             if not entry.gallery:
                 md += "[图片索引](images.html)\n\n"
@@ -241,19 +255,20 @@ class Archive:
             return None
         self.prepare()
         site = escape(urlsplit(self.start).netloc)
-        refs = {
-            link_key(url): i
-            for i, entry in enumerate(self.entries, 1)
-            for url in [entry.url, *entry.aliases]
-        }
-        summary = (
-            f"{len(self.entries)} 页 · {len(self.assets)} 张图片 · {self.stamp:%Y-%m-%d %H:%M}"
-        )
+        refs = {}
+        for i, entry in enumerate(self.entries, 1):
+            for url in [entry.url, *entry.aliases]:
+                refs.setdefault(link_key(url), i)
+        batches = sum(e.kind == "scroll" for e in self.entries)
+        numbers = f"{len(self.entries) - batches} 页"
+        if batches:
+            numbers += f" + {batches} 批滚动新增"
+        summary = f"{numbers} · {len(self.assets)} 张图片 · {self.stamp:%Y-%m-%d %H:%M}"
         toc, articles = [], []
         md = [f"# {site}\n\n{summary}\n"]
         pages = []
         for n, entry in enumerate(self.entries, 1):
-            toc.append(f'<a href="#page-{n}"><span>{n:02d}</span>{escape(entry.title)}</a>')
+            toc.append(f'<a href="#page-{n}"><span>{n:02d}</span>{escape(entry.display_title)}</a>')
             html, markdown = self._page(entry, n, refs)
             articles.append(html)
             md.append(markdown)
@@ -264,6 +279,9 @@ class Archive:
                     "anchor": f"page-{n}",
                     "images": [file for file, _ in entry.images],
                     "gallery": entry.gallery,
+                    "kind": entry.kind,
+                    "batch": entry.batch or None,
+                    "new_items": entry.items or None,
                 }
             )
         rows = full_index(self.entries, list(self.assets.values()))
@@ -302,6 +320,10 @@ class Archive:
             "source": self.start,
             "created": self.stamp.isoformat(),
             "mode": self.mode,
+            "scope": self.scope,
+            "requested_pages": self.requested_pages,
+            "web_pages": len(self.entries) - batches,
+            "additional_batches": batches,
             "result": message,
             "pages": pages,
             "images": list(self.assets.values()),

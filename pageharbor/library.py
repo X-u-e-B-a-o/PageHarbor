@@ -52,6 +52,9 @@ def recent(base: Path, limit: int = 30) -> list[dict]:
                     "title": " ".join(title.split())[:180] or host,
                     "site": host,
                     "pages": len(pages),
+                    "extraBatches": sum(
+                        isinstance(entry, dict) and entry.get("kind") == "scroll" for entry in pages
+                    ),
                     "images": len(images),
                     "date": when.strftime("%Y-%m-%d %H:%M"),
                 }

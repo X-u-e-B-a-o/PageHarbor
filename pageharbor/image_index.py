@@ -26,6 +26,7 @@ COLUMNS = {
     "page_url": "来源网页",
     "source": "图片原址",
     "matched_by": "匹配方式",
+    "batch": "列表批次",
 }
 FIELDS = (
     "title",
@@ -59,6 +60,7 @@ def rows_for(entry, page):
                 caption=ref.get("caption") or caption,
                 page=page,
                 page_url=entry.url,
+                batch=entry.batch or "",
             )
             key = (file, row["target_url"], row["title"], row["seller_url"], row["price"])
             if key in used:
@@ -148,8 +150,9 @@ def card_grid(rows, page=0):
                     f'<a rel="noopener noreferrer" target="_blank" href="{escape(url)}">{name} ↗</a>'
                 )
             if row["page"] and (not page or not links):
+                location = f"第 {row['batch']} 批" if row.get("batch") else f"第 {row['page']} 页"
                 links.append(
-                    f'<a class="muted" href="index.html#page-{row["page"]}">来源第 {row["page"]} 页</a>'
+                    f'<a class="muted" href="index.html#page-{row["page"]}">来源{location}</a>'
                     if not page
                     else f'<a rel="noopener noreferrer" target="_blank" href="{escape(row["page_url"])}">来源网页 ↗</a>'
                 )

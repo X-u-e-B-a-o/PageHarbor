@@ -111,6 +111,17 @@ class Navigation(unittest.TestCase):
             self.assertFalse(is_target(address, URL))
         self.assertFalse(is_target(HOME + "login", HOME + "login"))
 
+    def test_challenge_redirect_is_never_read_or_reloaded(self):
+        offer = "https://detail.1688.com/offer/12345678901.html"
+        check = offer + "/_____tmd_____/punish"
+        browser = Browser([check] * 6 + [offer])
+        self.assertEqual(self.render(browser, expected=offer), (offer, PAGE))
+        self.assertEqual(self.states, ["verify"])
+        self.assertNotIn(check, browser.probes)
+        self.assertEqual(browser.reads, [offer])
+        self.assertEqual(browser.loads, [])
+        self.assertFalse(is_target(check, check))
+
     def test_login_redirect_and_query_resume_without_click(self):
         browser = Browser([LOGIN] * 5 + [DONE])
         self.assertEqual(self.render(browser), (DONE, PAGE))

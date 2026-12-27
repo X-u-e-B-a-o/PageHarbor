@@ -15,6 +15,7 @@ from threading import Event
 from urllib.parse import unquote, urlsplit
 
 from .archive import Archive, Entry
+from .catalog import marketplace
 from .extract import (
     Document,
     decode,
@@ -25,6 +26,7 @@ from .extract import (
     needs_verification,
     refresh_target,
 )
+from .feed import FeedCursor
 from .network import (
     MAX_IMAGE,
     Cancelled,
@@ -44,6 +46,7 @@ MAX_IMAGES = 500
 IMAGE_WORKERS = 8
 Reporter = Callable[[dict], None]
 Manual = Callable[[str, str], str | SavedPage | None]
+Advance = Callable[[str, FeedCursor], str | None]
 
 
 @dataclass(frozen=True)
@@ -62,8 +65,15 @@ class Options:
             raise Skip("页数应为 1 到 100 之间的整数。")
         if not isinstance(self.respect_robots, bool):
             raise Skip("规则选项无效。")
-        if self.mode not in ("auto", "text", "images") or self.scope not in ("next", "site"):
+        if self.mode not in ("auto", "text", "images") or self.scope not in (
+            "next",
+            "site",
+            "feed",
+            "catalog",
+        ):
             raise Skip("请选择有效的归档方式。")
+        if self.scope == "catalog" and not marketplace(self.url):
+            raise Skip("商品与店铺模式只适用于 1688 首页或搜索列表。")
 
 
 @dataclass
@@ -74,6 +84,8 @@ class Result:
     pages: int
     images: int
     notes: list[dict[str, str]]
+    extra_batches: int = 0
+    catalog_pages: int = 0
 
 
 def embedded_image(src: str) -> bytes:
@@ -97,13 +109,20 @@ class Job:
         report: Reporter = lambda _: None,
         manual: Manual | None = None,
         client: Client | None = None,
+        advance: Advance | None = None,
     ):
         self.options = options
         self.saved: SavedPage | None = None
         self.report = report
         self.manual = manual
+        self.advance = advance
+        self.cursor: FeedCursor | None = None
+        self.catalog: dict[str, None] = {}
+        self.end_reason = ""
         self.stop = stop or Event()
         self.archive = Archive(directory, options.url, options.mode)
+        self.archive.scope = options.scope
+        self.archive.requested_pages = options.pages
         self.client = client or Client(
             self.stop, self.progress, respect_robots=options.respect_robots
         )
@@ -120,6 +139,7 @@ class Job:
                 "message": message,
                 "fraction": fraction,
                 "pages": len(self.archive.entries),
+                "extraBatches": sum(e.kind == "scroll" for e in self.archive.entries),
                 "images": len(self.archive.assets),
                 "attempts": self.attempts,
                 "skipped": len(self.archive.notes),
@@ -149,6 +169,17 @@ class Job:
             raise Skip("请使用要保存的网页地址，登录页本身不能归档。")
         if self.saved:
             return self.saved.document
+        listing = bool(
+            self.advance
+            and self.manual
+            and self.attempts == 1
+            and self.options.pages > 1
+            and (
+                self.options.scope == "feed"
+                or self.options.scope == "site"
+                and marketplace(reply.url)
+            )
+        )
         html = decode(reply)
         if needs_verification(reply, html):
             html = self._manual(reply, "网站需要人工验证")
@@ -158,13 +189,30 @@ class Job:
             html = self._manual(reply, "网站要求确认登录")
         else:
             doc = extract(reply, html, self.options.mode)
-            if not needs_rendering(doc, html):
+            # A server-rendered first screen may still append more cards with JavaScript.
+            live_list = (
+                listing
+                and doc.follow
+                and (
+                    self.options.scope == "feed" or not doc.next_pages and "<script" in html.lower()
+                )
+            )
+            if not live_list and not needs_rendering(doc, html):
                 return doc
             html = self._manual(reply, "页面需要浏览器加载")
         if isinstance(html, SavedPage):
             self.saved = html
             return html.document
-        return extract(reply, html, self.options.mode)
+        doc = extract(reply, html, self.options.mode)
+        if listing and doc.follow and (self.options.scope == "feed" or not doc.next_pages):
+            cursor = FeedCursor(
+                reply.url, generic=self.options.scope == "feed" and not marketplace(reply.url)
+            )
+            if cursor.initial(html):
+                self.cursor = cursor
+            else:
+                self.end_reason = cursor.reason
+        return doc
 
     def _download(self, src: str) -> tuple[bytes, str]:
         self.client.checkpoint()
@@ -179,9 +227,10 @@ class Job:
     def _key(src: str) -> str:
         return hashlib.sha256(src.encode()).hexdigest() if src.startswith("data:") else src
 
-    def _illustrate(self, doc: Document):
+    def _illustrate(self, doc: Document, batch: int = 0):
         if not doc.images_allowed and self.options.mode != "text":
             self.archive.note(doc.url, "页面要求不收录图片。")
+        label = f"第 {batch} 批" if batch else f"第 {len(self.archive.entries) + 1} 页"
         pictures = doc.pictures
         if not pictures:
             return
@@ -240,7 +289,7 @@ class Job:
                     if reason not in ("已忽略小图标。", "已跳过重复的无效地址。"):
                         self.archive.note(pic.sources[0], reason)
                 self.progress(
-                    f"第 {len(self.archive.entries) + 1} 页 · 已处理 {i}/{len(pictures)} 个图片位置 · 已存 {len(self.archive.assets)} 张不同图片",
+                    f"{label} · 已处理 {i}/{len(pictures)} 个图片位置 · 已存 {len(self.archive.assets)} 张不同图片",
                     0.28 + 0.70 * i / len(pictures),
                 )
                 self.client.checkpoint()
@@ -260,6 +309,23 @@ class Job:
             )
             return [], []
         doc = self._document(reply)
+        self._record(doc, requested)
+        return doc.next_pages, doc.links
+
+    def _record(self, doc: Document, requested: str, *, batch=0, items=0):
+        if not self.saved and not doc.follow:
+            self.end_reason = "页面声明了 nofollow，已停止跟随"
+        if (
+            not self.saved
+            and doc.follow
+            and marketplace(self.site)
+            and marketplace(doc.url)
+            and self.options.scope in ("site", "catalog")
+        ):
+            for target in doc.catalog:
+                if len(self.catalog) >= 500:
+                    break
+                self.catalog[target] = None
         if self.saved and self.saved.missing:
             self.archive.note(
                 doc.url, f"文件中有 {self.saved.missing} 个图片位置缺少资源，未联网补取。"
@@ -271,7 +337,7 @@ class Job:
             raise Skip("与已保存页面内容相同，未重复收录。")
         self.content_seen.add(signature.digest())
         try:
-            self._illustrate(doc)
+            self._illustrate(doc, batch)
         except Halt:
             if (
                 doc.text
@@ -282,12 +348,61 @@ class Job:
             raise
         try:
             self.archive.add(doc, requested)
+            entry = self.archive.entries[-1]
+            if batch:
+                entry.kind = "scroll"
+                entry.batch = batch
+                entry.items = items
+            elif requested in self.catalog:
+                entry.kind = (
+                    "product" if urlsplit(requested).hostname == "detail.1688.com" else "shop"
+                )
         except Skip as e:
-            self.archive.note(reply.url, str(e))
-        return doc.next_pages, doc.links
+            self.archive.note(doc.url, str(e))
+
+    def _read_batches(self, reply: Reply) -> bool:
+        """Return whether automatic mode can continue to other linked pages."""
+        cursor, self.cursor = self.cursor, None
+        if not cursor or not self.advance or not self.archive.entries:
+            return True
+        first = self.archive.entries[0]
+        first.batch = 1
+        first.items = cursor.first_items
+        while len(self.archive.entries) < self.options.pages:
+            self.client.checkpoint()
+            before = len(self.archive.entries)
+            self.progress(f"正在检查列表第 {cursor.batch + 1} 批…", 0.02)
+            try:
+                html = self.advance(cursor.url, cursor)
+                self.client.checkpoint()
+                if not html:
+                    self.end_reason = cursor.reason or "没有发现更多列表内容"
+                    return not cursor.interrupted
+                if (
+                    not isinstance(html, str)
+                    or looks_like_login(html)
+                    or needs_verification(Reply(cursor.url, 200, {}, b""), html)
+                ):
+                    raise Skip("网站需要确认，未把登录或验证页计入批次。")
+                doc = extract(reply, html, self.options.mode)
+                if not doc.follow:
+                    self.end_reason = "页面声明了 nofollow，已停止跟随"
+                    return False
+                self._record(doc, cursor.url, batch=cursor.batch, items=cursor.new_items)
+            except Skip as exc:
+                self.archive.note(cursor.url, str(exc))
+                self.end_reason = str(exc).rstrip("。")
+                return False
+            if len(self.archive.entries) == before:
+                self.end_reason = "没有新增可保存的列表内容"
+                return False
+        return True
 
     def _fetch_page(self, url: str) -> Reply:
-        reply = self.client.fetch(url, site=self.site)
+        # Bind redirects to this specific validated catalog destination. Never
+        # make arbitrary subdomains an alias of the user's starting host.
+        boundary = url if url in self.catalog else self.site
+        reply = self.client.fetch(url, site=boundary)
         visited = {url, reply.url}
         for _ in range(3):
             target = refresh_target(reply)
@@ -298,7 +413,7 @@ class Job:
             check_transport(reply.url, target)
             visited.add(target)
             self.progress("正在跟随网页声明的同站跳转")
-            reply = self.client.fetch(target, site=self.site or reply.url)
+            reply = self.client.fetch(target, site=boundary or reply.url)
             if reply.url != target and reply.url in visited:
                 raise Skip("网页反复跳转，已停止。")
             visited.add(reply.url)
@@ -352,6 +467,9 @@ class Job:
                         raise Skip("跳转至已处理的页面。")
                     seen.add(final)
                     priority, links = self._page(reply, url)
+                    if self.cursor and not self._read_batches(reply):
+                        queue.clear()
+                        break
                     if self.saved:
                         queue.clear()
                         self._append_saved(self.saved.additional)
@@ -362,6 +480,12 @@ class Job:
                     if self.saved:
                         break
                     continue
+                if self.options.scope in ("site", "catalog") and marketplace(self.site):
+                    for target in self.catalog:
+                        k = link_key(target)
+                        if k not in queued and k not in seen and len(queued) < 1500:
+                            queue.append(target)
+                            queued.add(k)
                 if self.options.scope == "site":
                     for link in links:
                         if len(queued) >= 1500:
@@ -370,12 +494,15 @@ class Job:
                         if lk not in queued and lk not in seen and same_site(link, self.site):
                             queue.append(link)
                             queued.add(lk)
+                if self.options.scope in ("feed", "catalog"):
+                    priority = []
                 for link in reversed(priority):
                     lk = link_key(link)
                     if lk not in seen and same_site(link, self.site):
                         queue.appendleft(link)
                         queued.add(lk)
-                self.progress(f"已保存 {len(self.archive.entries)} 页")
+                unit = "批" if self.options.scope == "feed" else "项"
+                self.progress(f"已保存 {len(self.archive.entries)} {unit}")
         except Cancelled as e:
             status, message = "cancelled", str(e)
         except Halt as e:
@@ -385,6 +512,8 @@ class Job:
         finally:
             self.client.close()
         pages, images = len(self.archive.entries), len(self.archive.assets)
+        extra_batches = sum(e.kind == "scroll" for e in self.archive.entries)
+        catalog_pages = sum(e.kind in ("product", "shop") for e in self.archive.entries)
         if not pages and not images and status != "cancelled":
             status = "restricted" if restricted else "error"
             if not message:
@@ -397,8 +526,16 @@ class Job:
                 if pages < self.options.pages:
                     status = "partial"
             elif pages < self.options.pages:
-                reason = "已达到候选链接上限" if queue else "没有更多可跟随的链接"
-                message = f"{reason}，已保存 {pages} / {self.options.pages} 页。"
+                status = "partial"
+                default = {
+                    "next": "没有找到可继续访问的“下一页”链接",
+                    "feed": "滚动后没有发现新的列表内容",
+                    "catalog": "没有更多可保存的商品或店铺链接",
+                    "site": "没有更多可跟随的站内链接",
+                }[self.options.scope]
+                reason = "已达到候选链接上限" if queue else (self.end_reason or default)
+                unit = "批" if self.options.scope == "feed" else ("项" if extra_batches else "页")
+                message = f"已保存 {pages} / {self.options.pages} {unit}。{reason}。"
             else:
                 message = f"{urlsplit(self.site or self.options.url).netloc} · 已生成离线网页和 Markdown 文档。"
             if any(entry.url.startswith("http://") for entry in self.archive.entries):
@@ -407,6 +544,15 @@ class Job:
                 pages < self.options.pages or images or self.options.mode != "text"
             ):
                 status = "partial"
+        if extra_batches or catalog_pages:
+            detail = [f"{pages - extra_batches} 个网页"]
+            if catalog_pages:
+                detail[0] += f"（含 {catalog_pages} 个商品或店铺页）"
+            if extra_batches:
+                detail.append(f"{extra_batches} 批滚动新增内容")
+            message += " " + "，".join(detail) + "。"
         self.progress("正在生成离线文档", 0.99)
         folder = self.archive.finish(message)
-        return Result(folder, status, message, pages, images, self.archive.notes)
+        return Result(
+            folder, status, message, pages, images, self.archive.notes, extra_batches, catalog_pages
+        )

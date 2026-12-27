@@ -9,8 +9,8 @@ from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
-from .catalog import is_1688, picture_info
-from .network import BOT, MEDIA, Reply, Skip, normalize, same_site
+from .catalog import PRIVATE, catalog_links, is_1688, picture_info
+from .network import BOT, MEDIA, Reply, Skip, is_auth_url, normalize, same_site
 
 PICTURE = re.compile(r"\.(?:avif|bmp|gif|jpe?g|png|webp)$", re.I)
 NOT_PAGE = re.compile(
@@ -59,6 +59,8 @@ class Document:
     links: list[str]
     text: str
     images_allowed: bool
+    follow: bool = True
+    catalog: tuple[str, ...] = ()
 
 
 def decode(reply: Reply) -> str:
@@ -213,7 +215,13 @@ def discover(soup: BeautifulSoup, url: str, base: str) -> tuple[list[str], list[
         if not href or not same_site(href, url) or link_key(href) == link_key(url):
             continue
         path = unquote(urlsplit(href).path)
-        if PICTURE.search(path) or NOT_PAGE.search(path) or ACTION.search(unquote(href)):
+        if (
+            PICTURE.search(path)
+            or NOT_PAGE.search(path)
+            or ACTION.search(unquote(href))
+            or is_auth_url(href)
+            or any(PRIVATE.match(unquote(arg)) for arg in urlsplit(href).query.split("&"))
+        ):
             continue
         label = tag.get_text(" ", strip=True)[:80]
         labels = (label, tag.get("aria-label", "").strip(), tag.get("title", "").strip())
@@ -382,6 +390,8 @@ def extract(reply: Reply, html: str, mode: str) -> Document:
         root = soup.body
     if root.name not in ("body", "[document]") and mode == "images" and soup.body:
         root = soup.body
+    follow = "nofollow" not in rules
+    catalog = tuple(catalog_links(root, reply.url)) if follow else ()
     add_backgrounds(soup, root)
     # Support directory indexes where an image is a link without a thumbnail.
     if mode != "text":
@@ -416,5 +426,14 @@ def extract(reply: Reply, html: str, mode: str) -> Document:
         pictures.append(Picture(image, sources, caption, info))
     sanitize(root, base)
     return Document(
-        name, reply.url, root, pictures, next_pages, links, root.get_text(" ", strip=True), allowed
+        name,
+        reply.url,
+        root,
+        pictures,
+        next_pages,
+        links,
+        root.get_text(" ", strip=True),
+        allowed,
+        follow,
+        catalog,
     )

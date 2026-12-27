@@ -10,10 +10,11 @@ from threading import Event
 from urllib.parse import parse_qsl, urlsplit
 
 from .catalog import PRIVATE, TRACKING
-from .network import MAX_PAGE, Skip, is_auth_url, normalize, same_site
+from .network import MAX_PAGE, Skip, is_auth_url, is_verification_url, normalize, same_site
 
 UI = Path(__file__).with_name("ui")
 PROBE = (UI / "probe.js").read_text(encoding="utf-8")
+SCROLL_LIST = (UI / "scroll.js").read_text(encoding="utf-8").replace("__PROBE__", PROBE.strip())
 OFFER = (UI / "offer.js").read_text(encoding="utf-8").strip()
 READ_PAGE = (
     (UI / "snapshot.js")
@@ -27,8 +28,13 @@ class NeedsUser(Skip):
     """An interactive client may wait here for the user's action."""
 
 
+class OpenInteractive(Exception):
+    """An explicit click asked the job thread to open a visible browser."""
+
+
 class RenderControl:
     def __init__(self):
+        self.open_window = Event()
         self.retry = Event()
         self.skip = Event()
         self.selecting = Event()
@@ -74,7 +80,9 @@ def snapshot(viewer, expected):
     return address, html
 
 
-def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None, pause=None):
+def wait_for_page(
+    viewer, expected, stop, progress, timeout=30, *, control=None, pause=None, feed=None
+):
     """Wait through login and challenges, then import only the requested page."""
     control = control or RenderControl()
     start = time.monotonic()
@@ -83,6 +91,9 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
     auth_hops = 0
     previous_host = ""
     auth_seen = False
+    scrolled_at = last_step = baseline = None
+    last_check = 0.0
+    retried_scroll = False
     tick = getattr(viewer, "tick", None)
 
     def pending(kind, message):
@@ -108,6 +119,9 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
 
     while not stop.wait(0.45 if waiting else 0.32):
         if control.skip.is_set():
+            if feed:
+                feed.interrupted = True
+                feed.reason = "已停止滚动"
             return None
         try:
             return control.imported.get_nowait()
@@ -117,11 +131,19 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
             tick()
         if control.selecting.is_set():
             continue
+        if control.open_window.is_set() and waiting and getattr(viewer, "headless", False):
+            raise OpenInteractive
         if viewer.events.closed.is_set():
+            if feed:
+                feed.interrupted = True
+                feed.reason = "浏览窗口已关闭"
             return None
         now = time.monotonic()
         retry = control.retry.is_set()
         control.retry.clear()
+        if feed and not waiting and now - start >= 16:
+            feed.reason = "等待下一批内容超时"
+            return None
         if not waiting and first_content is None and now - start >= timeout:
             if auth_seen:
                 pending("callback", "正在等待网站返回可读取的目标内容。")
@@ -138,6 +160,10 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
                 continue
             address = normalize(raw)
             host = urlsplit(address).hostname
+            if is_verification_url(address):
+                auth_seen = True
+                pending("verify", "网站要求验证。返回原目标后自动继续，不会保存验证页。")
+                continue
             if is_auth_url(address):
                 login(host, now)
                 continue
@@ -147,7 +173,6 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
                 # Never navigate away automatically or replay an earlier click.
                 if retry and waiting == "away" and not auth_seen:
                     viewer.load_url(expected)
-                    viewer.show()
                     first_content = last = waiting = None
                     start = now
                     progress("正在重新打开目标页…")
@@ -177,7 +202,6 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
             continue
         if kind == "loading" and retry and waiting == "timeout" and not auth_seen:
             viewer.load_url(expected)
-            viewer.show()
             first_content = last = waiting = None
             start = now
             progress("正在重新载入网页…")
@@ -188,27 +212,57 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
         if normalize(state.get("address", "")) != address:
             continue
         if waiting:
+            if feed:
+                scrolled_at = last_step = baseline = None
+                retried_scroll = False
             waiting = None
             start = now
             progress("已回到目标页面，正在检查内容…")
+        if feed and scrolled_at is None:
+            if baseline is None:
+                baseline = state
+                progress(f"逐屏滚动，正在查找第 {feed.batch + 1} 批新增内容…")
+            if state.get("items", 0) - baseline.get("items", 0) >= feed.growth or (
+                not baseline.get("items") and state["chars"] > baseline["chars"] + 120
+            ):
+                scrolled_at = now
+            elif last_step is None or now - last_step >= 0.46:
+                step = viewer.evaluate_js(SCROLL_LIST)
+                if not isinstance(step, dict) or step.get("kind") != "ready":
+                    continue
+                last_step = now
+                if step.get("end") or now - start > 9:
+                    scrolled_at = now
+            last = first_content = None
+            continue
         signature = (
             address,
             state["count"],
             state["links"],
             state["chars"] // 32,
             state.get("loaded", 0),
+            state.get("items", 0),
         )
         if signature != last:
             stable_since = now
             last = signature
-            progress(f"浏览器加载中 · {state['chars']} 字 · {state['count']} 张候选图")
+            if not feed:
+                progress(f"浏览器加载中 · {state['chars']} 字 · {state['count']} 张候选图")
         if first_content is None:
             first_content = now
-        settled = now - stable_since >= 1.6 and now - first_content >= 2.6
+        if feed:
+            if now - last_check < 1.2:
+                continue
+            settled = now - stable_since >= 1.0 and now - scrolled_at >= 1.8
+        else:
+            settled = now - stable_since >= 1.6 and now - first_content >= 2.6
         if (
             settled and (state.get("complete") or now - first_content > 5)
         ) or now - first_content >= 12:
             if stop.is_set() or control.skip.is_set():
+                if feed:
+                    feed.interrupted = True
+                    feed.reason = "已停止滚动"
                 return None
             try:
                 actual, html = snapshot(viewer, expected)
@@ -216,6 +270,27 @@ def wait_for_page(viewer, expected, stop, progress, timeout=30, *, control=None,
                 last = first_content = None
                 continue
             if actual == address:
+                if feed:
+                    last_check = now
+                    more = not retried_scroll and now - start < 10
+                    added = feed.delta(html, collect_more=more)
+                    if added:
+                        progress(f"第 {feed.batch} 批新增 {feed.new_items} 条，正在整理…")
+                        return actual, added
+                    if feed.pending and more:
+                        progress("刚出现少量条目，正在等待本批加载完成…")
+                        retried_scroll = True
+                        baseline = state
+                        scrolled_at = last_step = last = first_content = None
+                        continue
+                    if now - scrolled_at >= 7.0:
+                        feed.reason = "滚动后没有发现新条目"
+                        return None
+                    if now - scrolled_at >= 3 and not retried_scroll:
+                        retried_scroll = True
+                        viewer.evaluate_js(SCROLL_LIST)
+                        last = first_content = None
+                    continue
                 return actual, html
             first_content = last = None
     return None

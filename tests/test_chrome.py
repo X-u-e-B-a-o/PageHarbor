@@ -6,6 +6,7 @@ from threading import Event
 from time import monotonic
 
 from pageharbor.chrome import ChromeView
+from pageharbor.feed import FeedCursor
 from pageharbor.render import RenderControl, wait_for_page
 
 TARGET = "https://catalog.example.test/"
@@ -26,6 +27,7 @@ class IsolatedChrome(unittest.TestCase):
         self.content = {}
         self.stages = []
         self.control = RenderControl()
+        self.headers = {"X-Robots-Tag": "nofollow"}
 
         def serve(route):
             url = route.request.url
@@ -36,7 +38,7 @@ class IsolatedChrome(unittest.TestCase):
             route.fulfill(
                 status=200,
                 content_type="text/html; charset=utf-8",
-                headers={"X-Robots-Tag": "nofollow"},
+                headers=self.headers,
                 body="<html><body>" + self.content[url] + "</body></html>",
             )
 
@@ -89,4 +91,42 @@ class IsolatedChrome(unittest.TestCase):
         self.assertEqual(self.stages, ["login"])
         self.assertIn("Products", markup)
         self.assertNotIn("never-save", markup)
+        self.assertEqual(self.requests, [TARGET])
+
+    def test_incremental_scroll_uses_one_document_and_keeps_only_new_items(self):
+        self.headers = {}
+        self.content = {
+            TARGET: """
+            <main style="height:320px;overflow:auto">
+              <article style="height:420px">First catalogue entry</article>
+              <article style="height:420px">Second catalogue entry</article>
+            </main>
+            <script>
+              const list=document.querySelector('main');
+              const batches=['Third catalogue entry', 'Fourth catalogue entry'];
+              let last=0;
+              list.addEventListener('scroll',()=>{
+                const step=list.scrollTop-last;
+                last=list.scrollTop;
+                if (step>list.clientHeight || list.scrollHeight-list.clientHeight-last>30) return;
+                if (!batches.length) return;
+                const label=batches.shift();
+                setTimeout(()=>{
+                  list.insertAdjacentHTML('beforeend',
+                    '<article>Second catalogue entry</article><article style="height:420px">'+label+'</article>');
+                },250);
+              });
+            </script>"""
+        }
+        _, first = self.collect()
+        cursor = FeedCursor(TARGET, generic=True)
+        self.assertTrue(cursor.initial(first))
+        for number, name in ((2, "Third"), (3, "Fourth")):
+            address, markup = wait_for_page(
+                self.viewer, TARGET, Event(), lambda _: None, feed=cursor
+            )
+            self.assertEqual(address, TARGET)
+            self.assertEqual((cursor.batch, cursor.new_items), (number, 1))
+            self.assertIn(name + " catalogue entry", markup)
+            self.assertNotIn("Second catalogue entry", markup)
         self.assertEqual(self.requests, [TARGET])

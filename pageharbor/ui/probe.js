@@ -25,6 +25,9 @@
     .some(el=>!el.textContent.trim() && !el.querySelector('img, picture, article, table'));
   const pending = (text.length<180 && !count && emptySlot) || (text.length < 80 && /加载中|正在打开|加载网页|^loading\b|enable javascript/i.test(text)) ||
      !text && !count;
-  return {kind:pending ? "loading" : "ready", address:location.href, complete, count, links,
+  const items = document.querySelectorAll(
+    '.offer-card-container img.main-img,img.main-picture,[data-offer-id],[data-product-id],.offer-item,.product-card,.feed-item,.list-item,article,[role=article],.quote'
+  ).length;
+  return {kind:pending ? "loading" : "ready", address:location.href, complete, count, links, items,
     chars:text.length, loaded:useful.filter(el=>el.complete && el.naturalWidth > 0).length};
 })()

@@ -77,10 +77,12 @@
       <span id="one" class="hint">只保存当前页，最多可设 100 页</span>
       <div id="multi" hidden>
        <label class="select"><select id="scope" aria-label="多页抓取范围">
-        <option value="site">优先下一页，再跟随站内链接</option>
+        <option id="smartScope" value="site">优先下一页，再跟随站内链接</option>
         <option value="next">只跟随“下一页”</option>
+        <option value="feed">只滚动当前列表</option>
+        <option id="shopScope" value="catalog" hidden>跟随商品和店铺链接</option>
        </select><svg class="ico"><use href="#down"/></svg></label>
-       <span class="hint">含起始页</span>
+       <span id="scopeHint" class="hint">含起始页</span>
       </div>
      </div>
     </div>
@@ -95,7 +97,7 @@
        <label><input type="radio" value="images" name="mode">
          <span><svg class="ico"><use href="#image"/></svg>仅图片</span></label>
       </div>
-      <p class="hint" id="modeHint">自动加载动态网页，保留正文、图片和可识别的商品链接。</p>
+      <p class="hint" id="modeHint">后台加载动态网页，保留正文、图片和可识别的商品链接。</p>
      </div>
     </div>
     <div class="setting">
@@ -142,7 +144,7 @@
     </div>
    </div>
    <div class="counts" id="counts">
-    <div><b id="countPages">0</b><span>已保存页面</span></div>
+    <div><b id="countPages">0</b><span id="countLabel">已保存页面</span></div>
     <div><b id="countImages">0</b><span>独立图片</span></div>
     <div><b id="countNotes">0</b><span>提示与跳过</span></div>
    </div>
@@ -185,6 +187,7 @@
  <div class="row"><h2>使用说明</h2><button id="closeGuide" class="icon-btn" aria-label="关闭说明"><svg class="ico"><use href="#close"/></svg></button></div>
  <h3>01　输入网址与页数</h3>
  <p>填写你有权保存的公开网址。按 ⌘L 选中网址栏，按 ⌘↵ 开始归档。Windows 和 Linux 使用 Ctrl 替代 ⌘。页数含起始页，最多尝试 100 页。多页可选“只跟随下一页”，遇到末页会提前结束。</p>
+ <p>1688 首页可选“只滚动当前列表”。填 3 表示首批加两批新条目，加载后没有新增就会停下。“跟随商品和店铺链接”会从首页打开商品或店铺。自动模式优先跟随“下一页”，没有明确分页时先滚动列表，然后再尝试相关页面。</p>
  <h3>02　选择需要的内容</h3>
  <p>智能归档保留正文和图片，图片较多时会排成图库。仅正文跳过图片。仅图片优先查找高清图，按内容去重。视频和付费页面不适用。只保存有权留存的内容。</p>
  <h3>03　检查位置，开始归档</h3>
@@ -195,7 +198,7 @@
  <h3>“先检查 robots.txt”是什么？</h3>
  <p>默认直接请求公开网页。勾选后，自动归档先读取站点的爬虫规则，遇到不允许的路径会停下。网站可能另外要求登录、验证或限制访问。</p>
  <h3>动态页、登录和验证</h3>
- <p>自动归档遇到 1688 动态页时，优先打开独立的 Chrome 窗口。未安装 Chrome 时使用内置窗口。请核对域名，在网站上自行操作。程序等待目标内容出现，不刷新登录页，不读取账号或把浏览器 Cookie 复制给下载器。</p>
+ <p>点“开始归档”后，加载网页、滚动和翻页都在后台进行。需要登录或验证时，只在这里提示。点“打开浏览器”才显示窗口。后台 Chrome 会从原网址重新打开独立窗口，内置浏览器会显示原页面。请核对域名并自行完成验证。回到目标页后自动继续。</p>
  <h3>一直回到登录页怎么办？</h3>
  <p>如果已能在常用浏览器打开目标内容，请把网页保存为“网页，全部”、MHTML 或 Safari 网页归档，再点“导入网页文件”。保留 HTML 旁的同名资源文件夹。首页可多选网页文件合并，不联网补图或翻页。等待中仅导入当前目标页，并保留之前完成的页面。</p>
  <p class="notice">请遵守网站条款和版权要求。自动归档检查页面声明。网页顺序读取，图片并发下载，按原始顺序编号。若站点拒绝访问，请尊重其限制。</p>

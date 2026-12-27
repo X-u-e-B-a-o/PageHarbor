@@ -35,3 +35,27 @@ test('a placeholder can only use the matching main image of the same card',()=>{
   assert.equal(offer.url,photo);
   assert.equal(match({...product,id:'javascript:alert()'}),null);
 });
+
+function homepage(props, count=1, outside=false) {
+  const matcher=runInNewContext(script,{URL,location:{hostname:'www.1688.com',href:'https://www.1688.com/'},document:{body:{}}});
+  const tile={
+    textContent:product.title+' ¥36.8',
+    querySelectorAll:()=>Array(count).fill({}),
+    querySelector:()=>({textContent:product.title})
+  };
+  const boundary={stateNode:tile,return:outside ? {memoizedProps:props}:null};
+  return matcher({src:photo,currentSrc:photo,parentElement:tile,dataset:{},getClientRects:()=>[{}],
+    classList:{contains:name=>name==='main-img'}, closest:()=>tile,
+    __reactFiber$fixture:{memoizedProps:outside ? {}:props,return:boundary}});
+}
+
+test('compact card needs a single main photo and consistent offer ID and detail link',()=>{
+  const row={offerId:product.id,detailUrl:'//detail.1688.com/offer/'+product.id+'.html?spm=example'};
+  assert.equal(homepage(row).id,product.id);
+  assert.equal(homepage(row).title,product.title);
+  assert.equal(homepage({...row,offerId:'987654321235'}),null);
+  assert.equal(homepage({...row,detailUrl:row.detailUrl.replace('.com/','.com.example/')}),null);
+  assert.equal(homepage({...row,detailUrl:undefined}),null);
+  assert.equal(homepage(row,2),null);
+  assert.equal(homepage(row,1,true),null);
+});

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hmac
 import os
 import re
@@ -22,7 +23,7 @@ from .clip import PreviewBook
 from .crawl import Job, Options
 from .library import item_path, recent
 from .network import Skip, check_link, is_auth_url, normalize, resolve, same_site
-from .render import OFFER, PROBE, RenderControl, wait_for_page
+from .render import OFFER, PROBE, OpenInteractive, RenderControl, wait_for_page
 from .saved import SavedPage, read_saved
 
 UI = Path(__file__).with_name("ui")
@@ -65,6 +66,7 @@ class Desktop:
         self._stop = threading.Event()
         self._control = RenderControl()
         self._viewer = None
+        self._builtin_visible = False
         self._chrome: ChromeView | None = None
         self._chrome_fallback = False
         self._pending = ""
@@ -81,6 +83,8 @@ class Desktop:
                 "viewer": self._viewer is not None or self._chrome is not None,
                 "browser": "chrome" if self._chrome is not None else "builtin",
                 "fallback": self._chrome_fallback,
+                "background": self._chrome.headless if self._chrome else not self._builtin_visible,
+                "opening": self._control.open_window.is_set(),
             }
 
     def _report(self, progress):
@@ -90,7 +94,14 @@ class Desktop:
 
     def _work(self, options, saved=None):
         try:
-            job = Job(options, self._directory, self._stop, self._report, self._render)
+            job = Job(
+                options,
+                self._directory,
+                self._stop,
+                self._report,
+                self._render,
+                advance=self._advance,
+            )
             try:
                 result = job.run(saved)
             finally:
@@ -118,6 +129,8 @@ class Desktop:
                 message=result.message,
                 pages=result.pages,
                 images=result.images,
+                extraBatches=result.extra_batches,
+                catalogPages=result.catalog_pages,
                 skipped=len(result.notes),
                 notes=[
                     {"site": urlsplit(n["source"]).netloc or "内嵌图片", "reason": n["reason"]}
@@ -139,7 +152,21 @@ class Desktop:
             if update := getattr(self._viewer, "_preview_progress", None):
                 update(self._snapshot())
 
-    def _render(self, url, reason):
+    def _advance(self, url, cursor):
+        return self._render(url, "滚动加载", feed=cursor)
+
+    def _wait(self, viewer, url, feed):
+        return wait_for_page(
+            viewer,
+            url,
+            self._stop,
+            lambda message: self._render_status("", message),
+            control=self._control,
+            pause=self._render_status,
+            feed=feed,
+        )
+
+    def _render(self, url, reason, *, feed=None):
         with self._lock:
             if self._stop.is_set():
                 return None
@@ -149,48 +176,75 @@ class Desktop:
             self._state.update(
                 status="rendering",
                 reason="",
-                message="正在打开独立 Chrome 窗口…" if external else "正在打开内置浏览器…",
+                message=f"正在加载第 {feed.batch + 1} 批…" if feed else "正在后台加载网页…",
+                scrolling=feed is not None,
+                nextBatch=(feed.batch + 1) if feed else None,
                 domain=urlsplit(url).netloc,
             )
             viewer = self._viewer
             chrome = self._chrome
         try:
-            if external and (not chrome or chrome.events.closed.is_set()):
+            if feed and (not (chrome or viewer) or (chrome or viewer).events.closed.is_set()):
+                feed.interrupted = True
+                feed.reason = "浏览窗口已关闭"
+                return None
+            if external and not feed and (not chrome or chrome.events.closed.is_set()):
                 if chrome:
                     chrome.destroy()
                 try:
-                    chrome = ChromeView()
+                    chrome = ChromeView(headless=True)
                 except ChromeUnavailable:
                     chrome = None
                     self._chrome_fallback = True
-                    self._render_status("", "无法启动 Chrome，正在打开内置浏览器…")
+                    self._render_status("", "正在使用内置浏览器后台加载…")
                 with self._lock:
                     self._chrome = chrome
             if self._stop.is_set() or self._control.skip.is_set():
+                if feed:
+                    feed.interrupted = True
+                    feed.reason = "已停止滚动"
                 return None
-            if chrome is not None:
-                viewer = chrome
-                self._render_status("", "已打开本次任务的独立 Chrome 窗口，正在加载…")
-                viewer.load_url(url)
-            elif viewer is not None:
-                # Do not create a second private window when moving to the next page.
-                viewer.load_url(url)
-                viewer.show()
-                self._render_status("", "正在载入下一页…")
-            else:
-                self._open_viewer()
-                with self._lock:
-                    viewer = self._viewer
+            viewer = chrome or viewer
+            if not feed:
+                if viewer:
+                    # Keep the task's own browser and never raise it between pages.
+                    viewer.load_url(url)
+                else:
+                    self._open_viewer(background=True)
+                    with self._lock:
+                        viewer = self._viewer
             if viewer is None:
                 return None
-            data = wait_for_page(
-                viewer,
-                url,
-                self._stop,
-                lambda message: self._render_status("", message),
-                control=self._control,
-                pause=self._render_status,
-            )
+            try:
+                data = self._wait(viewer, url, feed)
+            except OpenInteractive:
+                # Headless Chrome cannot reveal a window. A deliberate button press
+                # starts a fresh interactive session from the original public URL.
+                # Never copy login tokens or replay a challenge or callback URL.
+                with self._lock:
+                    if (
+                        not chrome
+                        or not chrome.headless
+                        or self._state["status"] != "manual"
+                        or not self._control.open_window.is_set()
+                    ):
+                        return None
+                    self._control.open_window.clear()
+                    self._chrome = None
+                    self._state.update(status="rendering", reason="", message="正在打开独立浏览器…")
+                chrome.destroy()
+                if self._stop.is_set() or self._control.skip.is_set():
+                    return None
+                try:
+                    viewer = chrome = ChromeView(headless=False)
+                except ChromeUnavailable as exc:
+                    raise Skip("未能打开独立浏览器。可以在首页导入已保存的目标网页。") from exc
+                with self._lock:
+                    self._chrome = chrome
+                if self._stop.is_set() or self._control.skip.is_set():
+                    return None
+                viewer.load_url(url)
+                data = self._wait(viewer, url, feed)
             if not data:
                 return None
             address, html = data
@@ -224,9 +278,12 @@ class Desktop:
                 self._state.update(
                     status="stopping" if self._stop.is_set() else "running",
                     message="正在整理网页",
+                    scrolling=False,
+                    nextBatch=None,
                     reason="",
                 )
-                hide = viewer and self._viewer is viewer
+                hide = viewer and self._viewer is viewer and self._builtin_visible
+                self._builtin_visible = False
             if hide:
                 viewer.hide()
 
@@ -333,21 +390,28 @@ class Desktop:
             self._directives.clear()
         viewer.destroy()
 
-    def _open_viewer(self):
+    def _open_viewer(self, *, background=False):
         with self._lock:
             state = self._state["status"]
-            if state not in ("rendering", "manual", "preview"):
+            if background and state != "rendering":
+                return
+            if not background and state not in ("manual", "preview"):
                 return
             url = self._pending
             if self._chrome is not None:
-                self._chrome.show()
+                if not background and self._chrome.headless:
+                    self._control.open_window.set()
+                elif not background:
+                    self._chrome.show()
                 return
             if is_1688(url) and not self._chrome_fallback and state != "preview":
                 return
             existing = self._viewer
+            self._builtin_visible = not background
         if existing is not None:
-            existing.show()
-            existing.restore()
+            if not background:
+                existing.show()
+                existing.restore()
             return
         preview = state == "preview"
         action = "预览" if preview else "载入完成后自动继续"
@@ -357,6 +421,7 @@ class Desktop:
             width=980 if preview else 1080,
             height=610 if preview else 700,
             min_size=(620, 390),
+            hidden=background,
             text_select=True,
             js_api=None,
         )
@@ -365,6 +430,7 @@ class Desktop:
             with self._lock:
                 if self._viewer is viewer:
                     self._viewer = None
+                    self._builtin_visible = False
 
         def response_received(response):
             try:
@@ -437,6 +503,8 @@ class Desktop:
             status = self._state["status"]
             if status not in ("idle", "manual"):
                 return
+            if self._state.get("scrolling"):
+                raise Skip("请在首页导入已保存的网页，避免重复保存这一批内容。")
             during = status == "manual"
             expected = self._pending if during else ""
             mode = self._state["mode"] if during else data.get("mode", "auto")
@@ -473,6 +541,7 @@ class Desktop:
     def _start(self, options, saved=None):
         self._stop = threading.Event()
         self._chrome_fallback = False
+        self._builtin_visible = False
         self._control = RenderControl()
         self._state = {
             "status": "running",
@@ -480,6 +549,7 @@ class Desktop:
             "images": 0,
             "total": options.pages,
             "mode": options.mode,
+            "scope": options.scope,
             "attempts": 0,
             "skipped": 0,
             "message": "正在整理网页文件…" if saved else "正在准备归档…",
@@ -575,8 +645,25 @@ class Desktop:
             return {**self._snapshot(), "error": "操作未完成，请确认窗口和文件仍然可用。"}
 
 
+def preset(argv):
+    """Optionally fill the form. Launch arguments never trigger requests."""
+    parser = argparse.ArgumentParser(prog="PageHarbor", allow_abbrev=False)
+    parser.add_argument("--url", help="预填起始网址")
+    parser.add_argument("--pages", type=int, default=1, help="预填页数或批数")
+    parser.add_argument("--scope", default="site", choices=("site", "next", "feed", "catalog"))
+    args, _ = parser.parse_known_args(argv)
+    if not args.url:
+        return {}
+    try:
+        options = Options(args.url, args.pages, scope=args.scope)
+    except Skip as exc:
+        return {"error": str(exc)}
+    return {"prefill": {"url": options.url, "pages": options.pages, "scope": options.scope}}
+
+
 def main():
     desktop = Desktop()
+    desktop._state.update(preset(sys.argv[1:]))
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["ALLOW_DOWNLOADS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False

@@ -45,9 +45,33 @@ AUTH_PATH = re.compile(
 )
 
 
+VERIFY_PATH = re.compile(
+    r"(?:^|/)(?:_+tmd_+|captcha|punish|security[-_]?check|human[-_]?verify|verify[-_]?captcha)(?:[./]|$)",
+    re.I,
+)
+
+
+def is_verification_url(address: str) -> bool:
+    """Identify dedicated challenge routes without reading their content."""
+    parts = urlsplit(address)
+    host = parts.hostname or ""
+    path = unquote(parts.path)
+    if AUTH_PATH.search(path) or host.startswith(("login.", "passport.", "identity.")):
+        return False
+    if VERIFY_PATH.search(path) or host.startswith(("captcha.", "verify.")):
+        return True
+    if host == "1688.com" or host.endswith(".1688.com"):
+        return bool(re.search(r"(?:^|/)(?:verify|security|risk)(?:[./_-]|$)", path, re.I))
+    return False
+
+
 def is_auth_url(address: str) -> bool:
     parts = urlsplit(address)
-    return bool(AUTH_HOST.search(parts.hostname or "") or AUTH_PATH.search(unquote(parts.path)))
+    return bool(
+        AUTH_HOST.search(parts.hostname or "")
+        or AUTH_PATH.search(unquote(parts.path))
+        or is_verification_url(address)
+    )
 
 
 class Skip(Exception):

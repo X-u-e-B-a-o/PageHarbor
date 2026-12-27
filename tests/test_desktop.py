@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from pageharbor.desktop import Desktop
+from pageharbor.desktop import Desktop, preset
 from pageharbor.library import item_path, recent
 from pageharbor.network import Skip
 
@@ -21,6 +21,16 @@ class TestDesktop(unittest.TestCase):
 
     def dispatch(self, action, **data):
         return self.desktop.dispatch(self.desktop._key, action, data)
+
+    def test_launch_preset_only_fills_the_form(self):
+        args = ["--url", "https://1688.com/", "--pages", "3", "--scope", "feed"]
+        self.desktop._state.update(preset(args))
+        state = self.dispatch("state")
+        self.assertEqual(state["status"], "idle")
+        self.assertEqual(state["prefill"], dict(url="https://1688.com/", pages=3, scope="feed"))
+        self.assertEqual(preset([]), {})
+        self.assertIn("error", preset(["--url", "file:///example.html"]))
+        self.assertNotIn("prefill", self.dispatch("reset"))
 
     def test_history_uses_current_folder_not_arbitrary_paths(self):
         folder = self.dir / "example.org_20261201_091200"
