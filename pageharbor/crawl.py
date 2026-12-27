@@ -14,8 +14,19 @@ from threading import Event
 from urllib.parse import unquote, urlsplit
 
 from .archive import Archive, Entry
-from .extract import Document, decode, extract, link_key, needs_verification
-from .network import MAX_IMAGE, Cancelled, Client, Halt, Reply, Skip, normalize, same_site
+from .extract import Document, decode, extract, link_key, needs_verification, refresh_target
+from .network import (
+    MAX_IMAGE,
+    Cancelled,
+    Client,
+    Halt,
+    Reply,
+    RobotsDenied,
+    Skip,
+    check_transport,
+    normalize,
+    same_site,
+)
 
 MAX_IMAGES = 500
 Reporter = Callable[[dict], None]
@@ -28,6 +39,7 @@ class Options:
     pages: int = 1
     mode: str = "auto"
     scope: str = "site"
+    respect_robots: bool = False
 
     def __post_init__(self):
         if not isinstance(self.url, str):
@@ -35,6 +47,8 @@ class Options:
         object.__setattr__(self, "url", normalize(self.url))
         if type(self.pages) is not int or not 1 <= self.pages <= 100:
             raise Skip("页数应为 1 到 100 之间的整数。")
+        if not isinstance(self.respect_robots, bool):
+            raise Skip("规则选项无效。")
         if self.mode not in ("auto", "text", "images") or self.scope not in ("next", "site"):
             raise Skip("请选择有效的归档方式。")
 
@@ -76,7 +90,9 @@ class Job:
         self.manual = manual
         self.stop = stop or Event()
         self.archive = Archive(directory, options.url, options.mode)
-        self.client = client or Client(self.stop, self.progress)
+        self.client = client or Client(
+            self.stop, self.progress, respect_robots=options.respect_robots
+        )
         self.cache: dict[str, str] = {}
         self.failed: set[str] = set()
         self.site = ""
@@ -164,7 +180,9 @@ class Job:
                     self.archive.note(doc.url, "已到 500 张图片上限，继续处理文字。")
                     self.limit_reached = True
                 break
-            self.progress(f"正在保存第 {self.attempts} 页图片 · {i} / {len(doc.pictures)}")
+            self.progress(
+                f"正在保存第 {len(self.archive.entries) + 1} 页图片 · {i} / {len(doc.pictures)}"
+            )
             for src in pic.sources:
                 try:
                     file = self._picture(src)
@@ -215,14 +233,40 @@ class Job:
             self.archive.note(reply.url, str(e))
         return doc.next_pages, doc.links
 
+    def _fetch_page(self, url: str) -> Reply:
+        reply = self.client.fetch(url, site=self.site)
+        visited = {url, reply.url}
+        for _ in range(3):
+            target = refresh_target(reply)
+            if not target:
+                return reply
+            if target in visited:
+                raise Skip("网页反复跳转，已停止。")
+            check_transport(reply.url, target)
+            visited.add(target)
+            self.progress("正在跟随网页声明的同站跳转")
+            reply = self.client.fetch(target, site=self.site or reply.url)
+            if reply.url != target and reply.url in visited:
+                raise Skip("网页反复跳转，已停止。")
+            visited.add(reply.url)
+        if refresh_target(reply):
+            raise Skip("页面自动跳转次数过多。")
+        return reply
+
     def run(self) -> Result:
         queue = deque([self.options.url])
         seen: set[str] = set()
         queued: set[str] = {link_key(self.options.url)}
         message = ""
         status = "done"
+        restricted = False
+        # A duplicate or a dead link should not count as a saved page.
+        extra = min(10, self.options.pages) if self.options.pages > 1 else 0
+        budget = self.options.pages + extra
         try:
-            while queue and self.attempts < self.options.pages:
+            while (
+                queue and len(self.archive.entries) < self.options.pages and self.attempts < budget
+            ):
                 self.client.checkpoint()
                 url = queue.popleft()
                 key = link_key(url)
@@ -230,9 +274,11 @@ class Job:
                     continue
                 seen.add(key)
                 self.attempts += 1
-                self.progress(f"正在读取第 {self.attempts} 页 · {urlsplit(url).netloc}")
+                self.progress(
+                    f"正在读取第 {len(self.archive.entries) + 1} 页 · {urlsplit(url).netloc}"
+                )
                 try:
-                    reply = self.client.fetch(url, site=self.site)
+                    reply = self._fetch_page(url)
                     if not self.site:
                         self.site = reply.url
                     final = link_key(reply.url)
@@ -241,6 +287,7 @@ class Job:
                     seen.add(final)
                     priority, links = self._page(reply, url)
                 except Skip as e:
+                    restricted = self.attempts == 1 and isinstance(e, RobotsDenied)
                     self.archive.note(url, str(e))
                     continue
                 if self.options.scope == "site":
@@ -256,7 +303,7 @@ class Job:
                     if lk not in seen and same_site(link, self.site):
                         queue.appendleft(link)
                         queued.add(lk)
-                self.progress(f"第 {self.attempts} 页已处理")
+                self.progress(f"已保存 {len(self.archive.entries)} 页")
         except Cancelled as e:
             status, message = "cancelled", str(e)
         except Halt as e:
@@ -265,17 +312,22 @@ class Job:
             status, message = "partial", f"处理遇到异常（{type(e).__name__}），已尝试保留结果。"
         pages, images = len(self.archive.entries), len(self.archive.assets)
         if not pages and not images and status != "cancelled":
-            status = "error"
+            status = "restricted" if restricted else "error"
             if not message:
                 message = (
                     self.archive.notes[0]["reason"] if self.archive.notes else "没有可归档的内容。"
                 )
         elif not message:
-            if self.attempts < self.options.pages:
-                message = "已读完可跟随的页面，提前结束。"
+            if pages < self.options.pages:
+                reason = "已达到候选链接上限" if queue else "没有更多可跟随的链接"
+                message = f"{reason}，已保存 {pages} / {self.options.pages} 页。"
             else:
                 message = f"{urlsplit(self.site or self.options.url).netloc} · 已生成离线网页和 Markdown 文档。"
-            if self.archive.notes:
+            if any(entry.url.startswith("http://") for entry in self.archive.entries):
+                message += " 含 HTTP 明文页面。"
+            if self.archive.notes and (
+                pages < self.options.pages or images or self.options.mode != "text"
+            ):
                 status = "partial"
         self.progress("正在生成离线文档")
         folder = self.archive.finish(message)

@@ -2,7 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const key = '__CAPABILITY__';
-  const active = ['running','manual','stopping'];
+  const active = ['running','manual','stopping','preview'];
   let timer;
   let ready = false;
   let version = 0;
@@ -24,6 +24,7 @@
     $('less').disabled = n <= 1;
     $('more').disabled = n >= 100;
     $('one').hidden = n > 1;
+    $('preview').textContent = n > 1 ? '逐页预览' : '单页预览';
     $('multi').hidden = n <= 1;
     $('clear').hidden = !$('url').value;
     $('paste').hidden = !!$('url').value;
@@ -58,17 +59,47 @@
     if (initial) return;
     const headings = {
       running:'正在归档', manual:'需要你操作', stopping:'正在停止', cancelled:'已停止',
+      restricted:'已按所选抓取规则停止', preview:data.total > 1 ? '逐页预览' : '确认后保存这一页',
       error:'暂时无法归档', partial:'已保存可用内容', done:'归档完成'
     };
     $('statusTitle').textContent = headings[state];
-    $('statusIcon').setAttribute('href', state === 'manual' || state === 'error' || state === 'partial'
-        ? '#alert' : running ? '#smart' : state === 'cancelled' ? '#minus' : '#check');
+    const preview = state === 'preview';
+    const restricted = state === 'restricted';
+    $('statusIcon').setAttribute('href', preview ? '#world' :
+      (restricted || state === 'manual' || state === 'error' || state === 'partial') ?
+        '#alert' : running ? '#smart' : state === 'cancelled' ? '#minus' : '#check');
     $('message').textContent = data.message || '';
     $('countPages').textContent = (data.pages || 0) + (running ? ' / ' + data.total : '');
     $('countImages').textContent = data.images || 0;
     $('countNotes').textContent = data.skipped || 0;
-    $('progress').hidden = !running;
-    const progress = Math.round(Math.min(99, Math.max(2, ((data.attempts||1)-.65)/(data.total||1)*100)));
+    $('progress').hidden = !running || preview;
+    $('counts').hidden = preview || restricted;
+    $('clipInfo').hidden = !preview && !restricted;
+    $('fallback').hidden = !restricted;
+    $('reopen').hidden = $('saveCurrent').hidden = !preview;
+    const many = data.total > 1;
+    const saved = data.pages || 0;
+    $('saveCurrent').disabled = !data.viewer;
+    $('saveCurrent').textContent = many ? '加入第 ' + (saved+1) + ' 页' : '保存当前页';
+    $('fallback').textContent = many ? '打开逐页预览' : '打开单页预览';
+    $('reopen').textContent = data.viewer ? '查看预览' : '重新打开预览';
+    $('stop').textContent = preview ? (saved ? '完成并保留 ' + saved + ' 页' : '返回修改') : '停止归档';
+    $('nextAddress').hidden = !preview || !many;
+    if (restricted) {
+      $('clipLabel').textContent = '为何会停止？';
+      $('clipDetail').textContent = '你选择了“先检查 robots.txt”。程序读取规则后停止了自动抓取，未下载正文。';
+      $('clipHint').textContent = many ? '如有权保存，可逐页预览并确认，最多合并 ' + data.total + ' 页。' : '如有权保存，可在预览中查看并确认当前页面。';
+    } else if (preview) {
+      if (changed) $('otherUrl').value = '';
+      $('clipLabel').textContent = many ? '已加入 ' + saved + ' / ' + data.total + ' 页' : '本次只保存一页';
+      $('clipDetail').textContent = many ? '每次确认都会更新同一份文档。可以点击站内链接，或输入另一个网址并点“前往”。' : {
+        text: '将当前显示的文字和来源网址整理成 HTML 与 Markdown，不另存图片。',
+        images: '提取已显示且浏览器允许读取的图片，去重后生成本地图库。',
+        auto: '保留当前显示的文字、来源网址和浏览器允许读取的图片。'
+      }[data.mode];
+      $('clipHint').textContent = (mac ? '也可以在预览窗口右上角保存，或按 ⌘S。' : '') + '请勿在预览中登录。';
+    }
+    const progress = Math.round(Math.min(99, Math.max(2, ((data.pages||0)+.35)/(data.total||1)*100)));
     $('progress').firstElementChild.style.width = progress + '%';
     $('progress').setAttribute('aria-valuenow', progress);
     $('manual').hidden = state !== 'manual';
@@ -85,7 +116,7 @@
     $('stop').hidden = !running;
     $('stop').disabled = state === 'stopping';
     $('folderButton').hidden = $('read').hidden = !data.hasOutput;
-    $('notes').hidden = !data.notes?.length;
+    $('notes').hidden = restricted || !data.notes?.length;
     if (data.notes?.length) {
       const list = $('notes').querySelector('ul');
       list.replaceChildren();
@@ -119,8 +150,7 @@
       if (action !== 'state') busy = false;
     }
   }
-  $('setup').addEventListener('submit', async event=>{
-    event.preventDefault();
+  async function begin(action) {
     const url = $('url').value.trim();
     const pages = Number($('pages').value);
     if (!url) {
@@ -131,10 +161,12 @@
       showError('抓取页数应为 1 到 100 之间的整数。');
       $('pages').focus();return;
     }
-    $('start').disabled=true;
-    await call('start', {url,pages,mode:document.querySelector('input[name=mode]:checked').value,scope:$('scope').value});
-    $('start').disabled=false;
-  });
+    $('start').disabled = $('preview').disabled = $('fallback').disabled = true;
+    await call(action, {url,pages,respectRobots:$('respectRobots').checked,mode:document.querySelector('input[name=mode]:checked').value,scope:$('scope').value});
+    $('start').disabled = $('preview').disabled = $('fallback').disabled = false;
+  }
+  $('setup').addEventListener('submit',event=>{event.preventDefault();begin('start');});
+  $('preview').onclick = $('fallback').onclick = ()=>begin('preview');
   for (const [id,delta] of [['less',-1],['more',1]]) {
     $(id).onclick = ()=>{
       $('pages').value = Math.min(100, Math.max(1, Math.trunc(Number($('pages').value))+delta));
@@ -142,6 +174,19 @@
     };
   }
   $('pages').oninput = $('url').oninput = updateInputs;
+  $('respectRobots').onchange = ()=>{
+    $('requestHint').textContent = $('respectRobots').checked ?
+      '先检查站点爬虫规则，跳过视频' : '直接读取公开网页，跳过视频';
+  };
+  $('goOther').onclick = async()=>{
+    const url = $('otherUrl').value.trim();
+    if(!url) {showError('请输入要预览的网页地址。');return;}
+    const state = await call('navigate',{url});
+    if(state && !state.error) $('otherUrl').value = '';
+  };
+  $('otherUrl').onkeydown = event=>{
+    if (event.key==='Enter') {event.preventDefault();$('goOther').click();}
+  };
   $('clear').onclick = ()=>{ $('url').value=''; updateInputs(); $('url').focus(); };
   $('how').onclick = ()=>$('guide').showModal();
   $('closeGuide').onclick = ()=>$('guide').close();
@@ -150,7 +195,7 @@
     if(event.target===$('guide') && (event.clientX<rect.left || event.clientX>rect.right ||
        event.clientY<rect.top || event.clientY>rect.bottom)) $('guide').close();
   });
-  const actions = {choose:'choose',read:'read',folderButton:'folder',stop:'stop',openViewer:'open_viewer',resume:'resume',skip:'skip'};
+  const actions = {choose:'choose',read:'read',folderButton:'folder',stop:'stop',reopen:'open_viewer',saveCurrent:'save_preview',openViewer:'open_viewer',resume:'resume',skip:'skip'};
   for (const [id,action] of Object.entries(actions)) $(id).onclick=()=>call(action);
   $('reset').onclick=async()=>{
     const clear = !$('read').hidden;
@@ -265,7 +310,7 @@ const modeNotes = {
   function connect() {
     if (ready || !window.pywebview?.api?.dispatch) return;
     ready=true;
-    $('start').disabled=false;
+    $('start').disabled = $('preview').disabled = false;
     call('state');
   }
   updateInputs();

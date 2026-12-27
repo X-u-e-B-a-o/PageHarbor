@@ -100,6 +100,33 @@ def directives(soup: BeautifulSoup, reply: Reply) -> set[str]:
     return set(re.findall(r"[a-z]+", " ".join(texts).lower()))
 
 
+def refresh_target(reply: Reply) -> str:
+    """Read a zero-delay HTML refresh on an empty redirect page. Never run scripts."""
+    if (
+        reply.status != 200
+        or reply.mime not in ("text/html", "application/xhtml+xml", "")
+        or len(reply.data) > 32768
+        or b"refresh" not in reply.data.lower()
+    ):
+        return ""
+    html = decode(reply)
+    if needs_verification(reply, html):
+        return ""
+    soup = BeautifulSoup(html, "html.parser")
+    if directives(soup, reply).intersection({"noarchive", "none", "nofollow"}):
+        return ""
+    meta = soup.find("meta", attrs={"http-equiv": re.compile("^refresh$", re.I)})
+    if not meta or soup.find("form") or soup.get_text(strip=True):
+        return ""
+    match = re.fullmatch(r"\s*0(?:\.0+)?\s*;\s*url\s*=\s*(.+?)\s*", meta.get("content", ""), re.I)
+    if not match:
+        return ""
+    target = candidate(match[1].strip("'\""), reply.url)
+    if not target or not same_site(target, reply.url):
+        return ""
+    return target
+
+
 def candidate(raw: str, base: str) -> str:
     if not raw or raw.strip().startswith("#"):
         return ""
@@ -138,7 +165,19 @@ def discover(soup: BeautifulSoup, url: str, base: str) -> tuple[list[str], list[
             priority.setdefault(link_key(href), href)
         elif "prev" not in rel and len(ordinary) < MAX_OPTIONS:
             ordinary.setdefault(link_key(href), href)
-    return list(priority.values())[:20], [v for k, v in ordinary.items() if k not in priority]
+
+    def relevance(href: str) -> int:
+        path = unquote(urlsplit(href).path).lower()
+        if path == urlsplit(url).path and urlsplit(href).query != urlsplit(url).query:
+            return 3
+        if re.search(r"/(?:download|app|my|user|account|privacy|legal|about|help)(?:/|$)", path):
+            return 2
+        if re.search(r"/(?:articles?|news|posts?|a)/|/\d{4}[-/]\d{1,2}|/\d{5,}\.s?html?$", path):
+            return 0
+        return 1
+
+    others = [v for k, v in ordinary.items() if k not in priority]
+    return list(priority.values())[:20], sorted(others, key=relevance)
 
 
 def srcset(value: str) -> list[str]:

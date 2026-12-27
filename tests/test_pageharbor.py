@@ -31,7 +31,7 @@ def png(color):
 
 class Fixture(Client):
     def __init__(self, routes):
-        super().__init__(Event())
+        super().__init__(Event(), respect_robots=True)
         self.routes = routes
         self.visited = []
 

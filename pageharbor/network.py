@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from threading import Event
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
@@ -33,6 +35,24 @@ REDIRECTS = {301, 302, 303, 307, 308}
 
 class Skip(Exception):
     """A resource was unsuitable or unavailable."""
+
+
+class RobotsDenied(Skip):
+    """A matching robots.txt rule explicitly disallows automatic access."""
+
+
+def retry_after(value: str) -> int | None:
+    """Parse HTTP Retry-After, ignoring malformed or timezone-naive values."""
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return int(value) if len(value) < 10 else None
+    try:
+        until = parsedate_to_datetime(value)
+        if until.tzinfo is not None:
+            return max(0, math.ceil(until.timestamp() - time.time()))
+    except (ValueError, OverflowError, TypeError, OSError):
+        pass
+    return None
 
 
 class Halt(Exception):
@@ -107,6 +127,14 @@ def same_site(url: str, home: str) -> bool:
     return urlsplit(url).netloc.removeprefix("www.") == urlsplit(home).netloc.removeprefix("www.")
 
 
+def check_transport(source: str, target: str):
+    """Never send a path, query or new host over an HTTPS-to-HTTP redirect."""
+    a, b = urlsplit(source), urlsplit(target)
+    if a.scheme == "https" and b.scheme == "http":
+        if a.query or b.query or a.path != "/" or b.path != "/" or a.hostname != b.hostname:
+            raise Skip("跳转会把网址或参数发送到不加密的 HTTP 连接，已停止。")
+
+
 def check_link(url: str, site: str = "") -> None:
     if site and not same_site(url, site):
         raise Skip("跳转到站外，已跳过。")
@@ -127,8 +155,16 @@ class Reply:
 
 
 class Client:
-    def __init__(self, stop: Event, notify: Callable[[str], None] = lambda _: None):
+    def __init__(
+        self,
+        stop: Event,
+        notify: Callable[[str], None] = lambda _: None,
+        *,
+        respect_robots: bool = False,
+    ):
         self.stop = stop
+        self.respect_robots = respect_robots
+        self.limited: dict[str, str] = {}
         self.notify = notify
         self.rules: dict[str, Protego | str] = {}
         self.delays: dict[str, float] = {}
@@ -162,10 +198,11 @@ class Client:
         headers = {
             "Host": p.netloc,
             "User-Agent": AGENT,
-            "Accept-Encoding": "identity",
+            "Accept-Encoding": "gzip, deflate",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
             "Accept": {
-                "page": "text/html,application/xhtml+xml,text/plain;q=0.9",
-                "image": "image/avif,image/webp,image/*",
+                "page": "text/html,application/xhtml+xml;q=0.95,text/plain;q=0.9,image/*;q=0.7",
+                "image": "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
                 "robots": "text/plain,*/*;q=0.1",
             }[kind],
         }
@@ -255,11 +292,31 @@ class Client:
                 raise Skip("读取网站失败或超时，请稍后再试。") from e
         raise Skip("没有可用的公网连接。")
 
+    def _request(self, url: str, kind: str) -> Reply:
+        reply = self._get(url, kind)
+        if reply.status != 429:
+            return reply
+        delay = retry_after(reply.headers.get("retry-after", ""))
+        # One retry only if the server explicitly invites a short wait.
+        if delay is not None and delay <= 30:
+            wait = max(1, delay)
+            self.notify(f"{urlsplit(url).netloc} 请求限流，等待 {wait} 秒后重试一次")
+            if self.stop.wait(wait):
+                self.checkpoint()
+            reply = self._get(url, kind)
+        return reply
+
+    @staticmethod
+    def _rate_limit_message(reply: Reply) -> str:
+        delay = retry_after(reply.headers.get("retry-after", ""))
+        when = f"至少等待 {delay} 秒后" if delay else "稍后"
+        return f"网站限制了访问频率（HTTP 429），请{when}再试。"
+
     def _robots(self, root: str) -> Protego:
         self.notify("正在检查 " + urlsplit(root).netloc + " 的抓取规则")
         url = root + "/robots.txt"
         for _ in range(MAX_REDIRECTS + 1):
-            reply = self._get(url, "robots")
+            reply = self._request(url, "robots")
             if reply.status in REDIRECTS:
                 url = normalize(reply.headers.get("location", ""), url)
                 check_link(url)
@@ -267,7 +324,7 @@ class Client:
             if reply.status in (404, 410):
                 return Protego.parse("")
             if reply.status == 429:
-                raise Skip("网站限制了访问频率，请稍后再试。")
+                raise Skip(self._rate_limit_message(reply))
             if not 200 <= reply.status < 300 or b"<html" in reply.data[:1024].lower():
                 raise Skip(f"无法确认 robots.txt 规则（HTTP {reply.status}），已停止访问该站。")
             rules = Protego.parse(reply.data.decode("utf-8-sig", "replace"))
@@ -294,23 +351,30 @@ class Client:
         if isinstance(rule, str):
             raise Skip(rule)
         if not rule.can_fetch(url, BOT):
-            raise Skip("网站的 robots.txt 禁止抓取此地址。")
+            raise RobotsDenied(
+                f"{urlsplit(url).netloc} 的 robots.txt 要求通用爬虫不访问此地址。PageHarbor 已按所选规则停止。"
+            )
 
     def fetch(self, url: str, kind: str = "page", site: str = "") -> Reply:
         url = normalize(url)
         for _ in range(MAX_REDIRECTS + 1):
             self.checkpoint()
             check_link(url, site)
-            self.allowed(url)
-            reply = self._get(url, kind)
+            if origin(url) in self.limited:
+                raise Skip(self.limited[origin(url)])
+            if self.respect_robots:
+                self.allowed(url)
+            reply = self._request(url, kind)
             if reply.status in REDIRECTS:
-                url = normalize(reply.headers.get("location", ""), url)
+                target = normalize(reply.headers.get("location", ""), url)
+                check_transport(url, target)
+                url = target
                 continue
             if reply.status == 429:
-                self.rules[origin(url)] = "网站限制了访问频率，请稍后再试。"
+                self.limited[origin(url)] = self._rate_limit_message(reply)
                 if kind == "page" or same_site(url, site):
-                    raise Halt(self.rules[origin(url)])
-                raise Skip(self.rules[origin(url)])
+                    raise Halt(self.limited[origin(url)])
+                raise Skip(self.limited[origin(url)])
             if not 200 <= reply.status < 300 and not (
                 kind == "page" and reply.status in (403, 503)
             ):

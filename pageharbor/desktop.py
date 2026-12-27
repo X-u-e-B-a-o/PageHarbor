@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -14,13 +15,14 @@ from urllib.parse import urlsplit
 import pyperclip
 import webview
 
+from .clip import PreviewBook
 from .crawl import Job, Options
 from .extract import needs_verification
 from .library import item_path, recent
-from .network import MAX_PAGE, Reply, Skip, normalize
+from .network import MAX_PAGE, Reply, Skip, check_link, normalize, resolve, same_site
 
 UI = Path(__file__).with_name("ui")
-ACTIVE = ("running", "manual", "stopping")
+ACTIVE = ("running", "manual", "stopping", "preview")
 
 # Called only when the user explicitly imports the currently visible page.
 # Do not read browser credentials, local storage, forms, or cookie values.
@@ -73,6 +75,8 @@ class Desktop:
         self._viewer = None
         self._pending = ""
         self._html = None
+        self._clip: PreviewBook | None = None
+        self._directives: dict[str, tuple[int, set[str]]] = {}
 
     def _snapshot(self):
         with self._lock:
@@ -92,26 +96,28 @@ class Desktop:
     def _work(self, options):
         try:
             job = Job(options, self._directory, self._stop, self._report, self._manual)
-            result = job.run()
-            with self._lock:
-                self._folder = result.folder
-                self._state.update(
-                    status=result.status,
-                    message=result.message,
-                    pages=result.pages,
-                    images=result.images,
-                    skipped=len(result.notes),
-                    notes=[
-                        {"site": urlsplit(n["source"]).netloc or "内嵌图片", "reason": n["reason"]}
-                        for n in result.notes[:30]
-                    ],
-                )
+            self._finish(job.run())
         except PermissionError:
             self._error("没有写入权限，请选择其他保存位置。")
         except OSError:
             self._error("无法写入结果，请检查磁盘空间和保存位置。")
         except Exception as e:
             self._error(f"未能生成归档（{type(e).__name__}），请更换网址或保存位置。")
+
+    def _finish(self, result):
+        with self._lock:
+            self._folder = result.folder
+            self._state.update(
+                status=result.status,
+                message=result.message,
+                pages=result.pages,
+                images=result.images,
+                skipped=len(result.notes),
+                notes=[
+                    {"site": urlsplit(n["source"]).netloc or "内嵌图片", "reason": n["reason"]}
+                    for n in result.notes[:30]
+                ],
+            )
 
     def _error(self, text):
         with self._lock:
@@ -135,9 +141,107 @@ class Desktop:
             )
         return html
 
+    @staticmethod
+    def _public_page(url):
+        check_link(url)
+        target = urlsplit(url)
+        resolve(target.hostname, 443 if target.scheme == "https" else 80)
+
+    def _preview(self, data):
+        options = Options(data.get("url", ""), data.get("pages", 1), data.get("mode"), "next")
+        self._public_page(options.url)
+        domain = urlsplit(options.url).netloc
+        with self._lock:
+            if self._state["status"] in ACTIVE:
+                return
+            self._state = {
+                "status": "preview",
+                "domain": domain,
+                "mode": options.mode,
+                "total": options.pages,
+                "pages": 0,
+                "images": 0,
+                "message": f"请确认 {domain} 的内容，再点“保存当前页”。"
+                if options.pages == 1
+                else f"预览 {domain}，确认后点“加入第 1 页”。",
+            }
+            self._clip = PreviewBook(options, self._directory)
+            self._pending = options.url
+            self._directives.clear()
+            self._folder = None
+        self._open_viewer()
+
+    def _navigate(self, data):
+        with self._lock:
+            book = self._clip
+            if not book or self._state["status"] != "preview":
+                return
+        url = Options(data.get("url", "")).url
+        self._public_page(url)
+        with self._lock:
+            if self._clip is not book:
+                return
+            self._pending = url
+            self._state.update(domain=urlsplit(url).netloc)
+            viewer = self._viewer
+        if viewer:
+            viewer.load_url(url)
+            viewer.restore()
+            viewer.show()
+        else:
+            self._open_viewer()
+
+    def _save_preview(self):
+        with self._lock:
+            book, viewer, expected = self._clip, self._viewer, self._pending
+            if self._state["status"] != "preview" or not book:
+                return
+        if not viewer:
+            raise Skip("请先打开预览窗口，等页面显示后再保存。")
+        current = viewer.get_current_url()
+        if not current:
+            raise Skip("网页正在加载，请稍后再试。")
+        address = normalize(current)
+        check_link(address)
+        if not same_site(address, expected):
+            raise Skip("域名已变化。如需保存，请核对新网址并在地址栏点“前往”。")
+        with self._lock:
+            status, directives = self._directives.get(address, (200, set()))
+        if status >= 400:
+            raise Skip(f"网站返回 HTTP {status}，没有保存错误页面。")
+        if directives.intersection({"none", "noarchive"}):
+            raise Skip("页面声明不允许归档，未保存。")
+        mode = "text" if "noimageindex" in directives else book.options.mode
+        script = (UI / "clip.js").read_text(encoding="utf-8")
+        snapshot = viewer.evaluate_js(script.replace("__IMAGE_MODE__", mode))
+        with self._lock:
+            if self._viewer is not viewer or book is not self._clip or self._pending != expected:
+                raise Skip("预览已变化，请重新确认。")
+            try:
+                result = book.add(address, snapshot, expected)
+            except OSError as exc:
+                raise Skip("无法写入文档，请检查保存位置和可用空间。") from exc
+            if result.pages < book.options.pages:
+                self._state.update(
+                    pages=result.pages,
+                    images=result.images,
+                    message=f"第 {result.pages} 页已写入。点击网页链接或输入另一个网址，继续添加。",
+                )
+                self._pending = address
+                self._state["domain"] = urlsplit(address).netloc
+                if progress := getattr(viewer, "_preview_progress", None):
+                    progress(self._snapshot())
+                return
+            self._finish(result)
+            self._viewer = self._clip = None
+            self._pending = ""
+            self._directives.clear()
+        viewer.destroy()
+
     def _open_viewer(self):
         with self._lock:
-            if self._state["status"] != "manual":
+            state = self._state["status"]
+            if state not in ("manual", "preview"):
                 return
             url = self._pending
             existing = self._viewer
@@ -145,12 +249,14 @@ class Desktop:
             existing.show()
             existing.restore()
             return
+        preview = state == "preview"
+        action = "确认后回主窗口保存" if preview else "完成后回到主窗口"
         viewer = webview.create_window(
-            "PageHarbor  ·  " + urlsplit(url).netloc + "  ·  完成后回到主窗口",
+            f"PageHarbor  ·  {urlsplit(url).netloc}  ·  {action}",
             url=url,
-            width=910,
-            height=700,
-            min_size=(480, 420),
+            width=920,
+            height=610 if preview else 700,
+            min_size=(620, 390),
             text_select=True,
             js_api=None,
         )
@@ -160,13 +266,41 @@ class Desktop:
                 if self._viewer is viewer:
                     self._viewer = None
 
+        def response_received(response):
+            try:
+                address = normalize(str(response.url))
+            except Skip:
+                return
+            rule = next(
+                (str(v) for k, v in response.headers.items() if str(k).lower() == "x-robots-tag"),
+                "",
+            )
+            with self._lock:
+                if self._viewer is viewer:
+                    self._directives[address] = (
+                        response.status_code,
+                        set(re.findall("[a-z]+", rule.lower())),
+                    )
+
         viewer.events.closed += closed
+        if preview:
+            viewer.events.response_received += response_received
         with self._lock:
-            active = self._state["status"] == "manual" and self._pending == url
+            active = self._state["status"] == state and self._pending == url
             if active:
                 self._viewer = viewer
         if not active:
             viewer.destroy()
+        elif sys.platform == "darwin":
+            from .mac_preview import attach
+
+            def respond(action, data):
+                with self._lock:
+                    if self._viewer is not viewer:
+                        return {}
+                return self.dispatch(self._key, action, data)
+
+            attach(viewer, url, self._snapshot(), respond)
 
     def _continue(self, skip=False):
         with self._lock:
@@ -199,7 +333,15 @@ class Desktop:
 
     def _cancel(self):
         with self._lock:
-            if self._state["status"] in ACTIVE:
+            if self._state["status"] == "preview":
+                if self._clip and self._clip.result:
+                    self._finish(self._clip.result)
+                else:
+                    self._state = {"status": "idle"}
+                self._directives.clear()
+                self._clip = None
+                self._pending = ""
+            elif self._state["status"] in ACTIVE:
                 self._state.update(status="stopping", message="正在停止，保留已保存的内容…")
             self._stop.set()
             self._resume.set()
@@ -213,7 +355,11 @@ class Desktop:
             active = self._state["status"] in ACTIVE
             if action == "start" and not active:
                 options = Options(
-                    data.get("url", ""), data.get("pages"), data.get("mode"), data.get("scope")
+                    data.get("url", ""),
+                    data.get("pages"),
+                    data.get("mode"),
+                    data.get("scope"),
+                    data.get("respectRobots", False),
                 )
                 self._stop = threading.Event()
                 self._resume = threading.Event()
@@ -255,6 +401,12 @@ class Desktop:
             if path.is_symlink() or self._folder.is_symlink() or not path.exists():
                 raise Skip("归档已移动，请在保存位置查看。")
             reveal(path)
+        if action == "preview" and not active:
+            self._preview(data)
+        if action == "navigate":
+            self._navigate(data)
+        if action == "save_preview":
+            self._save_preview()
         if action == "open_viewer":
             self._open_viewer()
         if action in ("resume", "skip"):
@@ -298,6 +450,7 @@ def main():
     desktop = Desktop()
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["ALLOW_DOWNLOADS"] = False
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
     desktop._window = webview.create_window(
         "PageHarbor",
         html=interface(desktop._key),

@@ -50,7 +50,12 @@
  <form id="setup" novalidate>
   <div class="content wrap">
    <div class="address">
-    <label class="label" for="url">网页地址</label>
+    <div class="addressHead">
+     <label class="label" for="url">网页地址</label>
+     <label class="rule" title="勾选后，自动归档会先按网站的 robots.txt 判断可访问路径">
+      <input id="respectRobots" type="checkbox">先检查 robots.txt
+     </label>
+    </div>
     <div class="urlBox" id="urlBox">
      <svg class="ico"><use href="#world"/></svg>
      <input id="url" type="text" inputmode="url" spellcheck="false" autocomplete="off" maxlength="8192" placeholder="粘贴或拖入网址，例如 https://example.com">
@@ -109,9 +114,12 @@
       <span class="paper mdPaper"><b>M↓</b></span>
       <span class="photo"><svg viewBox="0 0 30 23"><rect width="30" height="23" rx="2" fill="#ADCCFF"/><circle cx="21" cy="7" r="3.2" fill="#FFF6CC"/><path d="M0 18 11 6l12 17H0Z" fill="#567FE3"/><path d="m10 23 13-11 7 7v4Z" fill="#203B9E"/></svg></span>
      </div>
-     <div><strong id="formats">HTML、Markdown 和图片</strong><p class="hint">遵循网站抓取规则，跳过视频</p></div>
+     <div><strong id="formats">HTML、Markdown 和图片</strong><p class="hint" id="requestHint">直接读取公开网页，跳过视频</p></div>
     </div>
-    <button type="submit" class="primary" id="start" disabled>开始归档 <kbd id="shortcut">⌘ ↵</kbd></button>
+    <div class="startActions">
+     <button type="button" class="secondary" id="preview" title="你选择每一页，程序合并成一份文档" disabled>单页预览</button>
+     <button type="submit" class="primary" id="start" disabled>开始归档 <kbd id="shortcut">⌘ ↵</kbd></button>
+    </div>
    </div>
   </footer>
  </form>
@@ -122,7 +130,17 @@
     <div><h2 id="statusTitle"></h2><p id="message" class="hint"></p></div>
    </div>
    <div id="progress" class="track" role="progressbar" aria-label="归档进度"><div></div></div>
-   <div class="counts">
+   <div id="clipInfo" hidden>
+    <h3 id="clipLabel"></h3>
+    <p id="clipDetail"></p>
+    <p class="hint" id="clipHint"></p>
+    <div id="nextAddress" class="urlBox" hidden>
+     <svg class="ico"><use href="#world"/></svg>
+     <input id="otherUrl" type="text" inputmode="url" spellcheck="false" autocomplete="off" maxlength="8192" placeholder="可输入另一页网址" aria-label="另一页网址">
+     <button type="button" id="goOther" class="secondary">前往</button>
+    </div>
+   </div>
+   <div class="counts" id="counts">
     <div><b id="countPages">0</b><span>已保存页面</span></div>
     <div><b id="countImages">0</b><span>独立图片</span></div>
     <div><b id="countNotes">0</b><span>提示与跳过</span></div>
@@ -144,6 +162,9 @@
    <button id="reset" class="plain">新建归档</button>
    <span></span>
    <button id="stop" class="secondary">停止归档</button>
+   <button id="fallback" class="primary" hidden>打开单页预览<svg class="ico"><use href="#arrow"/></svg></button>
+   <button id="reopen" class="secondary" hidden>查看预览</button>
+   <button id="saveCurrent" class="primary" hidden>保存当前页</button>
    <button id="folderButton" class="secondary"><svg class="ico"><use href="#folder"/></svg>显示文件夹</button>
    <button id="read" class="primary">打开文档<svg class="ico"><use href="#arrow"/></svg></button>
   </div></footer>
@@ -164,9 +185,14 @@
  <p>智能归档保留正文和图片，图片较多时会排成图库。仅正文跳过图片。仅图片优先查找高清图，按内容去重。视频、登录后内容和付费页面不适用。</p>
  <h3>03　检查位置，开始归档</h3>
  <p>“最近归档”可以搜索当前目录下最近的 30 个归档。每次保存都会建立独立文件夹，包含离线网页、Markdown 和来源清单。想存为 PDF，可在浏览器打开文档后选择“打印”并存储为 PDF。</p>
+ <h3>怎样自己选择第 2 页？</h3>
+ <p>页数填 2，点“逐页预览”。看过第一篇后点“加入第 1 页”，再点网页链接，或输入另一个网址并点“前往”。点“加入第 2 页”后，两页保存在同一份文档里。每页都立即写盘，也可提前完成。Mac 可在预览窗口按 ⌘S。</p>
+ <p>页数为 1 时可选“单页预览”。预览只整理你确认过的可见文字和浏览器允许读取的图片，不额外下载资源。请勿在预览中登录。</p>
+ <h3>“先检查 robots.txt”是什么？</h3>
+ <p>默认直接请求公开网页。勾选后，自动归档先读取站点的爬虫规则，遇到不允许的路径会停下。网站可能另外要求登录、验证或限制访问。</p>
  <h3>遇到人机验证怎么办？</h3>
  <p>点击“打开网页”，在独立窗口中手动完成，等正文显示后返回主窗口点击“读取当前页并继续”。如果网站不支持这个窗口，可跳过或停止。请勿输入账号密码。</p>
- <p class="notice">请遵守网站条款和版权要求。程序检查 robots.txt 和页面归档指令，每个主机的请求至少间隔 1 秒。若站点拒绝访问，请尊重其限制。</p>
+ <p class="notice">请遵守网站条款和版权要求。自动归档检查页面归档声明，对同一主机的请求至少间隔 1 秒。若站点拒绝访问，请尊重其限制。</p>
 </dialog>
 <script>/*APP_CODE*/</script>
 </body></html>
